@@ -1,0 +1,107 @@
+import type { ReactNode } from "react";
+import type { LucideIcon } from "lucide-react";
+import s from "./composition.module.css";
+
+export function PageHeading({
+  context,
+  qualifier,
+  title,
+  description,
+  children,
+}: {
+  context: string;
+  qualifier?: string;
+  title: string;
+  description: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className={s.titleRow}>
+      <div>
+        <div className={s.overline}>
+          <span className={s.cross} aria-hidden="true">
+            +
+          </span>
+          {context}
+          {qualifier && <span className={s.dim}>/ {qualifier}</span>}
+        </div>
+        <h1>
+          {title}
+          <span>.</span>
+        </h1>
+        <p>{description}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function SteelPanel({
+  children,
+  className = "",
+  label,
+}: {
+  children: ReactNode;
+  className?: string;
+  label?: string;
+}) {
+  return (
+    <section
+      className={`${s.panel} ${className}`}
+      data-steel="graphite"
+      aria-label={label}
+    >
+      {children}
+    </section>
+  );
+}
+
+export function StatusLight({
+  state,
+  children,
+}: {
+  state: "green" | "amber" | "red" | "neutral";
+  children: ReactNode;
+}) {
+  return (
+    <span className={`${s.led} ${s[state]}`}>
+      <i aria-hidden="true" />
+      {children}
+    </span>
+  );
+}
+
+export type ResourceMetric = {
+  name: string;
+  icon: LucideIcon;
+  value: string;
+  max: string;
+  unit: string;
+  percent: number;
+};
+
+export function ResourceStrip({ metrics }: { metrics: ResourceMetric[] }) {
+  return (
+    <div className={s.metricGrid}>
+      {metrics.map(({ name, icon: Icon, value, max, unit, percent }) => (
+        <div className={s.metric} key={name}>
+          <div>
+            <Icon size={12} aria-hidden="true" />
+            {name}
+          </div>
+          <strong>
+            {value}
+            <small>
+              / {max} {unit}
+            </small>
+          </strong>
+          <div className={s.metricMeter} aria-hidden="true">
+            <span
+              style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
+            />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}

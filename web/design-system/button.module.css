@@ -1,0 +1,125 @@
+.button {
+  height: var(--one-control-height);
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  font-size: 12px !important;
+  font-weight: 600;
+  border: 1px solid #aec0ce36;
+  border-radius: var(--one-radius);
+  white-space: nowrap;
+  transition:
+    box-shadow 0.13s,
+    filter 0.13s,
+    transform 0.13s;
+  letter-spacing: 0.06px;
+}
+
+.silverButton {
+  color: #151d24;
+  text-shadow: none;
+  border-color: #d9e5ee70;
+  box-shadow:
+    inset 0 1px #ffffff30,
+    0 1px 1px #0004;
+}
+
+.silverButton:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px #ffffff45,
+    0 1px 2px #0005;
+}
+
+.darkButton {
+  color: #e3e9ee;
+  box-shadow:
+    inset 0 1px #dce9f112,
+    0 1px 1px #0004;
+  text-shadow: none;
+  border-color: #7d8b9966;
+}
+
+.darkButton:hover:not(:disabled) {
+  border-color: #bac9d88a;
+  box-shadow:
+    inset 0 1px #dce9f11c,
+    0 1px 1px #0004;
+}
+
+.button:active:not(:disabled) {
+  transform: none;
+  box-shadow: inset 0 1px 2px #0007;
+}
+
+.ghostButton {
+  border-color: transparent;
+  color: var(--face-muted);
+  background: transparent;
+  box-shadow: none;
+}
+
+.ghostButton:hover {
+  color: var(--face-text);
+  background: #6c849317;
+}
+
+.dangerButton {
+  background: #3c2425;
+  border-color: #b5847c80;
+  color: #efbdb5;
+  box-shadow: inset 0 1px #ecc6ba0c;
+}
+
+.dangerButton:hover {
+  background: #513033;
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.button {
+  font-family: var(--one-font);
+}
+:global([data-finish="dark"]) .silverButton {
+  color: #e3e9ee;
+  text-shadow: none;
+}
+
+.finishSwitch {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  background: #080b0e7a;
+  border: 1px solid #c5d4e21a;
+  border-radius: 3px;
+  padding: 3px;
+  margin: 0;
+  min-width: 0;
+}
+.finishSwitch legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.finishSwitch button {
+  border: 1px solid transparent;
+  border-radius: 2px;
+  height: 25px;
+  padding: 0 7px;
+  font-size: 11px;
+  color: #a8b5c1;
+  background: transparent;
+  font-weight: 600;
+}
+.finishSwitch button[aria-pressed="true"] {
+  color: #edf2f6;
+  border-color: #b7c7d657;
+  background: #34414e;
+  box-shadow: inset 0 1px #e2eef516;
+}
