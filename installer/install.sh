@@ -1,0 +1,109 @@
+#!/bin/sh
+set -eu
+exec 3>&1
+exec 1>&2
+stage() { printf 'ONE:%s\n' "$1"; }
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || fail 'Root or passwordless sudo is required.'
+cd "$(dirname "$0")"
+[ "$(uname -s)" = Linux ] || fail 'Linux required.'
+. /etc/os-release
+case "$ID:$VERSION_ID" in debian:13|ubuntu:24.04) ;; *) fail 'Use Debian 13 or Ubuntu 24.04.' ;; esac
+# Refuse to replace an unrelated web server or Caddy configuration.
+if [ ! -e /etc/one/installer-owned ]; then
+    if ss -H -ltn | awk '{print $4}' | grep -Eq ':(80|443)$'; then
+        fail 'Ports 80 or 443 already in use. Existing web service left unchanged.'
+    fi
+    [ ! -e /etc/systemd/system/one.service ] || fail 'Unowned one.service already exists.'
+    [ ! -e /etc/caddy/Caddyfile ] || fail 'Existing Caddy configuration left unchanged.'
+fi
+stage verify-bundle
+sha256sum -c SHA256SUMS
+if [ -d providers ]; then
+    export ONE_PROVIDER_DIR="$PWD/providers"
+    chmod 0755 providers/*/driver
+fi
+./one check-install --candidate config.json --existing /etc/one/config.json --require-provider
+mkdir -p /etc/one
+chmod 700 /etc/one
+export DEBIAN_FRONTEND=noninteractive
+stage provider
+sh ./prepare.sh
+touch /etc/one/installer-owned
+stage packages
+apt-get update </dev/null
+apt-get install -y caddy nftables curl </dev/null
+stage deploy
+mkdir -p /etc/one /var/lib/one /opt/one/releases
+chmod 700 /etc/one /var/lib/one
+release=$(sha256sum one | cut -c1-16)
+if [ -d providers ]; then
+    release=$( { sha256sum one providers/*/*; } | sha256sum | cut -c1-16)
+fi
+release_dir="/opt/one/releases/$release"
+mkdir -p "$release_dir"
+install -m 0755 one "$release_dir/one"
+cp -R web "$release_dir/"
+if [ -d providers ]; then
+    cp -R providers "$release_dir/"
+    export ONE_PROVIDER_DIR="$release_dir/providers"
+fi
+# The release ID includes the binary; source builds inject the dashboard hash.
+ln -sfn "$release_dir" /opt/one/current
+install -m 0600 config.json /etc/one/config.json
+install -m 0600 cloudflare.token /etc/one/cloudflare.token
+stage dns
+/opt/one/current/one dns-sync --config /etc/one/config.json --token-file /etc/one/cloudflare.token
+stage firewall
+if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+    ufw allow 80/tcp comment "One HTTP"
+    ufw allow 443/tcp comment "One HTTPS"
+fi
+# The hook supplies guest-specific firewall rules and service dependencies.
+: > /etc/one/provider-input.nft
+: > /etc/one/provider-chains.nft
+sh ./provider-firewall.sh
+sh ./setup-firewall.sh
+cat > /etc/systemd/system/one.service <<'UNIT'
+[Unit]
+Description=One VM controller and gateway
+After=network-online.target one-firewall.service
+Wants=network-online.target
+Requires=one-firewall.service
+[Service]
+Environment=ONE_PROVIDER_DIR=/opt/one/current/providers
+ExecStart=/opt/one/current/one serve --config /etc/one/config.json
+Restart=on-failure
+RestartSec=3
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/caddy/Caddyfile <<'CADDY'
+{
+    on_demand_tls {
+        ask http://127.0.0.1:7081/
+    }
+}
+https:// {
+    tls {
+        on_demand
+    }
+    reverse_proxy 127.0.0.1:7080 {
+        header_up X-One-Client-IP {http.request.remote.host}
+    }
+}
+CADDY
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+stage bootstrap
+systemctl stop one.service 2>/dev/null || true
+/opt/one/current/one bootstrap --config /etc/one/config.json > bootstrap.json
+chmod 600 bootstrap.json
+stage services
+systemctl daemon-reload
+systemctl enable one-firewall.service one.service caddy.service
+systemctl restart one-firewall.service
+systemctl restart one.service
+systemctl restart caddy.service
+stage ready
+cat bootstrap.json >&3

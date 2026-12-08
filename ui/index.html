@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Metal Fleet</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <a class="brand" href="/">Metal Fleet</a>
+    <section aria-labelledby="title">
+      <h1 id="title">Add server</h1>
+      <p>Prepare a Debian 13 or Ubuntu 24.04 server for Incus VMs.</p>
+      <p id="demo" class="demo" hidden>Demo mode. Host and VM actions are simulated locally.</p>
+      <form id="enroll" action="/enroll" method="post">
+        <label for="target">SSH destination</label>
+        <div class="input-row">
+          <input id="target" name="target" placeholder="admin@server.example.com" spellcheck="false" autocapitalize="off" required maxlength="253" aria-describedby="hint">
+          <button type="submit">Add server</button>
+        </div>
+        <small id="hint">Use a trusted host and an SSH key configured in OpenSSH.</small>
+      </form>
+      <div class="progress" role="status" aria-live="polite" hidden>
+        <strong id="stage"></strong>
+        <p id="detail"></p>
+      </div>
+      <p id="error" role="alert" hidden></p>
+    </section>
+    <section id="fleet" aria-labelledby="fleet-title" hidden>
+      <div class="fleet-header">
+        <h2 id="fleet-title">Virtual machines</h2>
+        <button id="refresh-vms" class="secondary" type="button">Refresh</button>
+      </div>
+      <form id="create-vm" action="/vms" method="post">
+        <label for="vm-name">VM name</label>
+        <input id="vm-name" name="name" placeholder="dev-box" maxlength="63" spellcheck="false" autocapitalize="off" required>
+        <div id="key-field">
+          <label for="public-key">SSH public key</label>
+          <textarea id="public-key" name="public_key" placeholder="ssh-ed25519 …" rows="2" maxlength="12000" spellcheck="false" required></textarea>
+        </div>
+        <button type="submit">Create VM</button>
+      </form>
+      <p id="vm-notice" role="status" aria-live="polite" hidden></p>
+      <p id="vm-error" role="alert" hidden></p>
+      <p id="vm-empty" hidden>No virtual machines yet.</p>
+      <ul id="vm-list" aria-label="Virtual machines"></ul>
+    </section>
+  </main>
+</body>
+</html>

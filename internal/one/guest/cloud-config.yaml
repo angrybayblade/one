@@ -1,0 +1,40 @@
+#cloud-config
+users:
+  - name: fleet
+    groups: [sudo]
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: 'ALL=(ALL) NOPASSWD:ALL'
+ssh_pwauth: false
+disable_root: true
+packages: [openssh-server, cloud-guest-utils, python3, curl]
+growpart:
+  mode: auto
+  devices: ['/']
+resize_rootfs: true
+write_files:
+  - path: /usr/local/share/one-welcome/index.html
+    permissions: '0644'
+    encoding: b64
+    content: {{.Page}}
+  - path: /etc/systemd/system/one-welcome.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=One VM welcome page
+      [Service]
+      DynamicUser=yes
+      WorkingDirectory=/usr/local/share/one-welcome
+      ExecStart=/usr/bin/python3 -m http.server {{.Port}} --bind 0.0.0.0
+      ProtectSystem=strict
+      ProtectHome=yes
+      NoNewPrivileges=yes
+      Restart=on-failure
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - |
+    set -eu
+    systemctl daemon-reload
+    systemctl enable --now one-welcome.service
+    curl --noproxy '*' --retry 8 --retry-connrefused --retry-delay 1 --max-time 2 -fsS http://127.0.0.1:{{.Port}}/ -o /dev/null

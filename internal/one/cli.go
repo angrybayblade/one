@@ -1,0 +1,724 @@
+package one
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Profile struct {
+	Identity string `json:"ssh_identity,omitempty"`
+	Endpoint string `json:"endpoint"`
+	Token    string `json:"token"`
+	Host     string `json:"host,omitempty"`
+	Domain   string `json:"domain,omitempty"`
+	DNS      string `json:"dns,omitempty"`
+}
+type APIClient struct {
+	Profile Profile
+	Client  *http.Client
+}
+
+func (a APIClient) Call(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, e := json.Marshal(in)
+		if e != nil {
+			return e
+		}
+		body = bytes.NewReader(b)
+	}
+	req, e := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(a.Profile.Endpoint, "/")+"/api/v1"+path, body)
+	if e != nil {
+		return e
+	}
+	req.Header.Set("Authorization", "Bearer "+a.Profile.Token)
+	req.Header.Set("Content-Type", "application/json")
+	client := a.Client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	res, e := client.Do(req)
+	if e != nil {
+		return e
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		var msg struct {
+			Error string `json:"error"`
+		}
+		json.NewDecoder(res.Body).Decode(&msg)
+		if msg.Error == "" {
+			msg.Error = res.Status
+		}
+		return errors.New(msg.Error)
+	}
+	if out != nil {
+		return json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(out)
+	}
+	return nil
+}
+func (a APIClient) Wait(ctx context.Context, op Operation) (Operation, error) {
+	for {
+		if op.Status == "succeeded" {
+			return op, nil
+		}
+		if op.Status == "failed" {
+			return op, errors.New(op.Error)
+		}
+		select {
+		case <-ctx.Done():
+			return op, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+		if err := a.Call(ctx, "GET", "/operations/"+op.ID, nil, &op); err != nil {
+			return op, err
+		}
+	}
+}
+func profilePath() string {
+	if p := os.Getenv("ONE_PROFILE"); p != "" {
+		return p
+	}
+	dir, e := os.UserConfigDir()
+	if e != nil {
+		dir = "."
+	}
+	return filepath.Join(dir, "one", "profile.json")
+}
+func readProfile() (Profile, error) {
+	var p Profile
+	b, e := os.ReadFile(profilePath())
+	if e != nil {
+		return p, e
+	}
+	e = json.Unmarshal(b, &p)
+	if endpoint := os.Getenv("ONE_ENDPOINT"); endpoint != "" {
+		p.Endpoint = endpoint
+	}
+	if token := os.Getenv("ONE_TOKEN"); token != "" {
+		p.Token = token
+	}
+	return p, e
+}
+func saveProfile(p Profile) error {
+	path := profilePath()
+	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		return e
+	}
+	b, e := json.MarshalIndent(p, "", "  ")
+	if e != nil {
+		return e
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".profile-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temporary.Name())
+	if _, err = temporary.Write(b); err != nil {
+		temporary.Close()
+		return err
+	}
+	if err = temporary.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporary.Name(), path)
+}
+func RunCLI(ctx context.Context, args []string, out, errOut io.Writer) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
+		fmt.Fprintln(out, `One — personal VMs on your bare metal
+
+one up NAME [--host user@IP --domain example.com --dns cloudflare --provider NAME]
+            [--cpu 1 --memory 1GiB --disk 10GiB --key ~/.ssh/id_ed25519.pub]
+            [--yes | --skip-ssh-key]
+one serve [--provider NAME | --demo] [--listen 127.0.0.1:7080 --data .one --assets web/out]
+          [--dev-ui http://127.0.0.1:3001 [--dev-login]]
+one login --endpoint https://one.example.com [--key PATH] [--no-browser]
+          [--skip-ssh-key] [--token-env ONE_TOKEN --yes]
+one providers
+one host status [--json]
+one list [--json]
+one show NAME [--json]
+one create NAME [--cpu 1 --memory 1GiB --disk 10GiB]
+one start|stop|restart NAME [--json]
+one delete NAME --yes [--json]
+one resize NAME --cpu 2 --memory 4GiB --disk 30GiB
+one share NAME --port 8000 --visibility private|public|disabled
+one ssh NAME [-- SSH options or remote command]
+one open NAME [--print]
+one bootstrap --config /etc/one/config.json
+
+Flags may precede or follow NAME. DNS token: CLOUDFLARE_API_TOKEN.
+Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
+		return nil
+	}
+	switch args[0] {
+	case "providers":
+		if len(args) != 1 {
+			return errors.New("usage: one providers")
+		}
+		return listProviders(out)
+	case "check-install":
+		return checkInstallCLI(args[1:])
+	case "dns-sync":
+		return dnsSyncCLI(ctx, args[1:])
+	case "serve":
+		return serveCLI(ctx, args[1:], errOut)
+	case "bootstrap":
+		f := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+		path := f.String("config", "/etc/one/config.json", "configuration")
+		if e := f.Parse(args[1:]); e != nil {
+			return e
+		}
+		c, e := loadConfig(*path)
+		if e != nil {
+			return e
+		}
+		engine, e := openEngine(c)
+		if e != nil {
+			return e
+		}
+		defer engine.Store.Close()
+		s := NewServer(engine)
+		setup, token, e := s.Bootstrap()
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(map[string]string{"setup_token": setup, "token": token, "endpoint": c.Dashboard()})
+	case "login":
+		f := flag.NewFlagSet("login", flag.ContinueOnError)
+		endpoint := f.String("endpoint", "", "dashboard HTTPS URL")
+		tokenEnv := f.String("token-env", "ONE_TOKEN", "environment variable holding API token")
+		keyPath := f.String("key", "", "local SSH public key path")
+		yes := f.Bool("yes", false, "approve SSH key registration without prompting")
+		skip := f.Bool("skip-ssh-key", false, "log in without registering SSH access")
+		noBrowser := f.Bool("no-browser", false, "print the approval link without opening a browser")
+		if e := f.Parse(args[1:]); e != nil {
+			return e
+		}
+		u, e := url.Parse(*endpoint)
+		if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))) {
+			return errors.New("supply an HTTPS dashboard endpoint (loopback HTTP is allowed for demo)")
+		}
+		p := Profile{Endpoint: *endpoint, Token: os.Getenv(*tokenEnv)}
+		if previous, err := readProfile(); err == nil && strings.TrimRight(previous.Endpoint, "/") == strings.TrimRight(p.Endpoint, "/") {
+			p.Identity = previous.Identity
+		}
+		p.Endpoint = strings.TrimRight(p.Endpoint, "/")
+		if p.Token == "" {
+			opener := openBrowser
+			if *noBrowser {
+				opener = nil
+			}
+			p, e = browserLogin(ctx, p, *keyPath, *skip, opener, errOut)
+			if e != nil {
+				return e
+			}
+		} else {
+			if e = (APIClient{Profile: p}).Call(ctx, "GET", "/host", nil, nil); e != nil {
+				return e
+			}
+			if !*skip {
+				p.Identity, e = registerIdentity(ctx, APIClient{Profile: p}, *keyPath, *yes, os.Stdin, errOut)
+				if e != nil {
+					return e
+				}
+			}
+		}
+		if e = saveProfile(p); e != nil {
+			return e
+		}
+		fmt.Fprintln(out, "Logged in; profile saved.")
+		return nil
+	}
+	cmd := args[0]
+	rest := args[1:]
+	if cmd == "vm" {
+		return errors.New("VM commands are top level: use one list, one show NAME, one start NAME, one stop NAME, one restart NAME, one resize NAME, or one delete NAME --yes")
+	}
+	if cmd == "host" {
+		if len(rest) == 0 {
+			return errors.New("subcommand required")
+		}
+		cmd = rest[0]
+		rest = rest[1:]
+		if cmd != "status" {
+			return errors.New("use one host status")
+		}
+	}
+	f := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	f.SetOutput(errOut)
+	cpu := f.Int("cpu", 1, "vCPUs")
+	memory := f.String("memory", "1GiB", "memory")
+	disk := f.String("disk", "10GiB", "disk")
+	keyPath := f.String("key", "", "SSH public key path")
+	providerName := f.String("provider", "", "VM provider for host installation")
+	host := f.String("host", "", "existing SSH destination")
+	domain := f.String("domain", "", "DNS suffix")
+	dns := f.String("dns", "cloudflare", "DNS provider")
+	port := f.Int("port", 80, "guest HTTP port")
+	visibility := f.String("visibility", "private", "private, public, disabled")
+	asJSON := f.Bool("json", false, "JSON output")
+	printURL := f.Bool("print", false, "print the app URL without opening a browser")
+	yes := f.Bool("yes", false, "approve SSH key registration or permanent disk deletion")
+	skipKey := f.Bool("skip-ssh-key", false, "create without registering this computer for SSH")
+	bundle := f.String("bundle", "", "local release bundle directory")
+	publicIP := f.String("public-ip", "", "public IPv4, defaults to SSH host IPv4")
+	wait := f.Bool("wait", true, "wait for completion")
+	name := ""
+	sshArgs := []string{}
+	// flag's parser stops at positionals; move flags ahead of the single VM name.
+	flags := []string{}
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		if a == "--" {
+			sshArgs = rest[i+1:]
+			break
+		}
+		if strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+			k := strings.TrimLeft(strings.SplitN(a, "=", 2)[0], "-")
+			if !strings.Contains(a, "=") && k != "json" && k != "yes" && k != "wait" && k != "skip-ssh-key" && k != "print" {
+				if i+1 >= len(rest) {
+					return fmt.Errorf("missing value for %s", a)
+				}
+				i++
+				flags = append(flags, rest[i])
+			}
+		} else if name == "" {
+			name = a
+		} else {
+			return errors.New("unexpected positional argument")
+		}
+	}
+	if e := f.Parse(flags); e != nil {
+		return e
+	}
+	explicit := map[string]bool{}
+	f.Visit(func(v *flag.Flag) { explicit[v.Name] = true })
+	if explicit["provider"] && (cmd != "up" || *host == "") {
+		return errors.New("--provider selects the runtime at host installation; use one up NAME --host ... --domain ...")
+	}
+	p, profileErr := readProfile()
+	if cmd == "up" && *host != "" {
+		if !validName(name) {
+			return errors.New("supply a valid VM name before installing")
+		}
+		m, err := quantity(*memory, "memory")
+		if err != nil {
+			return err
+		}
+		d, err := quantity(*disk, "disk")
+		if err != nil {
+			return err
+		}
+		if err = (Resources{CPU: *cpu, Memory: m, Disk: d}).Validate(); err != nil {
+			return err
+		}
+		if *keyPath != "" && !*skipKey {
+			if _, err = readPublicKey(*keyPath); err != nil {
+				return err
+			}
+		}
+		if *domain == "" {
+			return errors.New("first up requires --domain")
+		}
+		if *dns != "cloudflare" {
+			return errors.New("POC supports --dns cloudflare")
+		}
+		var e error
+		p, e = Install(ctx, InstallOptions{Provider: *providerName, Host: *host, Domain: *domain, PublicIP: *publicIP, Bundle: *bundle}, errOut)
+		if e != nil {
+			return e
+		}
+		if e = saveProfile(p); e != nil {
+			return e
+		}
+		profileErr = nil
+	}
+	if profileErr != nil {
+		return errors.New("no profile; run one up with --host and --domain, or one login")
+	}
+	a := APIClient{Profile: p}
+	printValue := func(v any) error { enc := json.NewEncoder(out); enc.SetIndent("", "  "); return enc.Encode(v) }
+	if cmd == "list" {
+		var v []VM
+		if e := a.Call(ctx, "GET", "/vms", nil, &v); e != nil {
+			return e
+		}
+		if *asJSON {
+			return printValue(v)
+		}
+		fmt.Fprintln(out, "NAME\tSTATE\tCPU\tMEMORY MiB\tDISK GiB\tURL")
+		for _, x := range v {
+			fmt.Fprintf(out, "%s\t%s\t%d\t%d\t%d\t%s\n", x.Name, x.State, x.Resources.CPU, x.Resources.Memory, x.Resources.Disk, x.URL)
+		}
+		return nil
+	}
+	if cmd == "status" {
+		var v any
+		if e := a.Call(ctx, "GET", "/host", nil, &v); e != nil {
+			return e
+		}
+		return printValue(v)
+	}
+	if !validName(name) {
+		return errors.New("supply a valid VM name")
+	}
+	path := "/vms/" + name
+	if cmd == "show" || cmd == "ssh" || cmd == "open" {
+		var v VM
+		if e := a.Call(ctx, "GET", path, nil, &v); e != nil {
+			return e
+		}
+		if cmd == "show" {
+			return printValue(v)
+		}
+		if v.State != "running" {
+			return errors.New("VM is not running")
+		}
+		if cmd == "open" {
+			if v.Visibility == "disabled" {
+				return fmt.Errorf("app access is disabled; enable it with one share %s --visibility private", name)
+			}
+			target, err := url.Parse(v.URL)
+			if err != nil || target.Host == "" || target.User != nil || target.Path != "" || target.RawQuery != "" || target.Fragment != "" ||
+				(target.Scheme != "https" && !(target.Scheme == "http" && target.Hostname() == name+".localhost")) {
+				return errors.New("invalid app URL from controller")
+			}
+			fmt.Fprintln(out, v.URL)
+			if *printURL {
+				return nil
+			}
+			return openBrowser(v.URL)
+		}
+		var host struct {
+			Demo     bool   `json:"demo"`
+			PublicIP string `json:"public_ip"`
+		}
+		if err := a.Call(ctx, "GET", "/host", nil, &host); err != nil {
+			return err
+		}
+		if host.Demo {
+			return errors.New("the demo simulates guest SSH; connect your CLI to an installed host to open a shell")
+		}
+		if v.SSHHost == "" {
+			v.SSHHost = host.PublicIP // older controllers used a shared SSH host
+		}
+		if !ValidIP(v.SSHHost) || v.SSHPort < 1 || v.SSHPort > 65535 {
+			return errors.New("invalid guest SSH endpoint from controller")
+		}
+		args := []string{"-p", strconv.Itoa(v.SSHPort)}
+		if _, identityErr := os.Stat(p.Identity); p.Identity != "" && identityErr == nil {
+			args = append(args, "-i", p.Identity, "-o", "IdentitiesOnly=yes")
+		}
+		args = append(args, "fleet@"+v.SSHHost)
+		proc := exec.CommandContext(ctx, "ssh", append(args, sshArgs...)...)
+		proc.Stdin = os.Stdin
+		proc.Stdout = out
+		proc.Stderr = errOut
+		return proc.Run()
+	}
+	connectionOutput := out
+	if *asJSON {
+		connectionOutput = io.Discard
+	}
+	var body any = map[string]any{}
+	action := cmd
+	switch cmd {
+	case "up", "create", "resize":
+		m, e := quantity(*memory, "memory")
+		if e != nil {
+			return e
+		}
+		d, e := quantity(*disk, "disk")
+		if e != nil {
+			return e
+		}
+		r := Resources{CPU: *cpu, Memory: m, Disk: d}
+		if e = r.Validate(); e != nil {
+			return e
+		}
+		if cmd == "resize" {
+			var current VM
+			if err := a.Call(ctx, "GET", path, nil, &current); err != nil {
+				return err
+			}
+			if !explicit["cpu"] {
+				r.CPU = current.Resources.CPU
+			}
+			if !explicit["memory"] {
+				r.Memory = current.Resources.Memory
+			}
+			if !explicit["disk"] {
+				r.Disk = current.Resources.Disk
+			}
+			body = map[string]any{"resources": r}
+		} else {
+			action = "create"
+			if !*skipKey {
+				identity, err := registerIdentity(ctx, a, *keyPath, *yes, os.Stdin, errOut)
+				if err != nil {
+					return err
+				}
+				p.Identity = identity
+				if err = saveProfile(p); err != nil {
+					return err
+				}
+			}
+			body = map[string]any{"name": name, "resources": r}
+			var v VM
+			if e = a.Call(ctx, "GET", path, nil, &v); e == nil {
+				if cmd == "up" {
+					if !explicit["cpu"] {
+						r.CPU = v.Resources.CPU
+					}
+					if !explicit["memory"] {
+						r.Memory = v.Resources.Memory
+					}
+					if !explicit["disk"] {
+						r.Disk = v.Resources.Disk
+					}
+				}
+				if v.Resources != r {
+					return errors.New("VM already exists with different resources; use one resize")
+				}
+				if cmd == "up" {
+					if *wait {
+						var ops []Operation
+						if err := a.Call(ctx, "GET", "/operations", nil, &ops); err != nil {
+							return err
+						}
+						for _, op := range ops {
+							if op.VM == name && (op.Status == "pending" || op.Status == "running") {
+								if _, err := a.Wait(ctx, op); err != nil {
+									return err
+								}
+							}
+						}
+						if err := a.Call(ctx, "GET", path, nil, &v); err != nil {
+							return err
+						}
+					}
+					if v.State != "running" {
+						var op Operation
+						if err := a.Call(ctx, "POST", path+"/start", map[string]any{}, &op); err != nil {
+							return err
+						}
+						if !*wait {
+							if *asJSON {
+								return printValue(op)
+							}
+							fmt.Fprintln(out, "Start queued:", op.ID)
+							return nil
+						}
+						if _, err := a.Wait(ctx, op); err != nil {
+							return err
+						}
+						if err := a.Call(ctx, "GET", path, nil, &v); err != nil {
+							return err
+						}
+					}
+				}
+				if err := a.reportConnections(ctx, connectionOutput, v, cmd == "up" && *wait); err != nil {
+					return err
+				}
+				if *asJSON {
+					return printValue(v)
+				}
+				return nil
+			}
+			path = "/vms"
+		}
+	case "share":
+		action = "share"
+		if !explicit["port"] {
+			var current VM
+			if err := a.Call(ctx, "GET", path, nil, &current); err != nil {
+				return err
+			}
+			*port = current.Port
+		}
+		body = map[string]any{"http_port": *port, "visibility": *visibility}
+	case "delete":
+		if !*yes {
+			return errors.New("delete removes the VM disk permanently; repeat with --yes")
+		}
+	case "start", "stop", "restart":
+	default:
+		return fmt.Errorf("unknown command %s", cmd)
+	}
+	if action != "create" {
+		path += "/" + action
+	}
+	var op Operation
+	if e := a.Call(ctx, "POST", path, body, &op); e != nil {
+		return e
+	}
+	if *wait {
+		job, cancel := context.WithTimeout(ctx, 25*time.Minute)
+		defer cancel()
+		var e error
+		op, e = a.Wait(job, op)
+		if e != nil {
+			return e
+		}
+	}
+	if !*asJSON {
+		fmt.Fprintf(out, "%s: %s (%s)\n", name, action, op.Status)
+	}
+	if *wait && action != "delete" {
+		var v VM
+		if e := a.Call(ctx, "GET", "/vms/"+name, nil, &v); e != nil {
+			return e
+		}
+		if err := a.reportConnections(ctx, connectionOutput, v, cmd == "up"); err != nil {
+			return err
+		}
+	}
+	if *asJSON {
+		return printValue(op)
+	}
+	return nil
+}
+func (a APIClient) reportConnections(ctx context.Context, out io.Writer, v VM, probe bool) error {
+	probe = probe && v.Visibility != "disabled"
+	var host struct {
+		Demo             bool `json:"demo"`
+		LocalDevelopment bool `json:"local_development"`
+	}
+	// Both the simulation and real development guests use local HTTP routes.
+	if probe || (v.State == "running" && strings.HasPrefix(v.URL, "http://")) {
+		if err := a.Call(ctx, "GET", "/host", nil, &host); err != nil {
+			return err
+		}
+	}
+	if probe && !host.Demo && !host.LocalDevelopment {
+		if err := waitHTTPS(ctx, v.URL); err != nil {
+			return err
+		}
+	}
+	if v.State == "running" {
+		if !host.Demo {
+			switch v.AccessStatus {
+			case "not_configured":
+				fmt.Fprintln(out, "Connect this computer with one login to enable SSH.")
+			case "pending":
+				fmt.Fprintln(out, "SSH access is syncing.")
+			case "error":
+				fmt.Fprintln(out, "SSH access needs attention. Check Settings in the dashboard.")
+			default:
+				fmt.Fprintf(out, "one ssh %s\n", v.Name)
+			}
+		}
+		if v.Visibility != "disabled" {
+			fmt.Fprintf(out, "App (%s): %s\n", v.Visibility, v.URL)
+		}
+	}
+	fmt.Fprintln(out, "Dashboard:", a.Profile.Endpoint)
+	return nil
+}
+
+func quantity(s, kind string) (int64, error) {
+	units := []struct {
+		suffix string
+		m      int64
+	}{{"GiB", 1024}, {"MiB", 1}}
+	for _, u := range units {
+		if strings.HasSuffix(s, u.suffix) {
+			n, e := strconv.ParseInt(strings.TrimSuffix(s, u.suffix), 10, 64)
+			if e != nil || n < 1 || n > 1024*1024 {
+				return 0, errors.New("resource size out of range")
+			}
+			n *= u.m
+			if kind == "disk" {
+				if n%1024 != 0 {
+					return 0, errors.New("disk must use whole GiB")
+				}
+				n /= 1024
+			}
+			return n, nil
+		}
+	}
+	return 0, errors.New("use sizes such as 512MiB, 1GiB or 30GiB")
+}
+func readPublicKey(path string) (string, error) {
+	if path != "" {
+		if strings.HasPrefix(path, "~/") {
+			home, _ := os.UserHomeDir()
+			path = filepath.Join(home, path[2:])
+		}
+		b, e := os.ReadFile(path)
+		if e != nil {
+			return "", e
+		}
+		return normalizeKey(string(b))
+	}
+	home, _ := os.UserHomeDir()
+	for _, name := range []string{"id_ed25519.pub", "id_rsa.pub"} {
+		b, e := os.ReadFile(filepath.Join(home, ".ssh", name))
+		if e == nil {
+			return normalizeKey(string(b))
+		}
+	}
+	return "", nil
+}
+func serveCLI(ctx context.Context, args []string, errOut io.Writer) error {
+	f := flag.NewFlagSet("serve", flag.ContinueOnError)
+	f.SetOutput(errOut)
+	config := f.String("config", "", "configuration file")
+	providerName := f.String("provider", "", "VM provider")
+	demo := f.Bool("demo", false, "simulation")
+	listen := f.String("listen", "127.0.0.1:7080", "loopback listener")
+	data := f.String("data", ".one", "state directory")
+	assets := f.String("assets", "web/out", "dashboard static export")
+	devUI := f.String("dev-ui", "", "loopback Next.js development server URL")
+	devLogin := f.Bool("dev-login", false, "automatically sign in to the local development dashboard with --dev-ui")
+	if e := f.Parse(args); e != nil {
+		return e
+	}
+	c := Config{Demo: *demo, Listen: *listen, DataDir: *data, Assets: *assets, Domain: "demo.one.test", PublicIP: "203.0.113.10", Reserve: Resources{CPU: 1, Memory: 2048, Disk: 10}}
+	if *config != "" {
+		var e error
+		c, e = loadConfig(*config)
+		if e != nil {
+			return e
+		}
+	}
+	if *providerName != "" {
+		if *config != "" && c.providerName() != *providerName {
+			return errors.New("--provider conflicts with the configured host provider")
+		}
+		c.Provider = *providerName
+	}
+	if *demo {
+		if *config != "" && c.providerName() != "demo" {
+			return errors.New("--demo conflicts with the configured host provider")
+		}
+		c.Demo = true
+	}
+	if _, err := c.selectProvider(); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(c.Listen, "127.0.0.1:") {
+		return errors.New("controller must listen on 127.0.0.1")
+	}
+	c.DevUI = *devUI
+	c.DevLogin = *devLogin
+	if !c.Demo && ((!ValidDomain(c.Domain) && !c.localFirecracker()) || !ValidIP(c.PublicIP)) {
+		return errors.New("invalid server configuration")
+	}
+	return Serve(ctx, c)
+}

@@ -1,0 +1,17 @@
+.one/
+.hill-climb/
+.env
+.env.*
+!.env.example
+__pycache__/
+node_modules/
+web/.next/
+web/out/
+dist/
+*.log
+*.db*
+.DS_Store
+web/test-results/
+web/playwright-report/
+web/*.tsbuildinfo
+web/next-env.d.ts

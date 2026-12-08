@@ -1,0 +1,18 @@
+package installer
+
+import _ "embed"
+
+//go:embed prepare.sh
+var Prepare []byte
+
+//go:embed install.sh
+var Install []byte
+
+//go:embed setup-firewall.sh
+var SetupFirewall []byte
+
+//go:embed incus-firewall.sh
+var IncusFirewall []byte
+
+//go:embed linuxvm/driver.py
+var LinuxVM []byte
