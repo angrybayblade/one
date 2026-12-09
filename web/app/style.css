@@ -1246,8 +1246,15 @@ small {
   margin-top: 8px;
 }
 /* Console composition uses the showroom's centered content grid. */
+html:has(.one-app .topbar) {
+  --console-header-height: 68px;
+  scroll-padding-top: var(--console-header-height);
+}
 .one-app .topbar {
-  min-height: 68px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  min-height: var(--console-header-height);
   display: flex;
   align-items: center;
   gap: 22px;
@@ -1474,6 +1481,9 @@ small {
   }
 }
 @media (max-width: 700px) {
+  html:has(.one-app .topbar) {
+    --console-header-height: 95px;
+  }
   .one-app .topbar {
     flex-wrap: wrap;
     justify-content: space-between;
