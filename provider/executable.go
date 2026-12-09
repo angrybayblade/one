@@ -15,15 +15,16 @@ import (
 const ProtocolVersion = 1
 
 type Request struct {
-	Version  int       `json:"version"`
-	Method   string    `json:"method"`
-	Provider string    `json:"provider"`
-	PublicIP string    `json:"public_ip"`
-	DataDir  string    `json:"data_dir"`
-	Change   *Change   `json:"change,omitempty"`
-	Machine  *Machine  `json:"machine,omitempty"`
-	Keys     []string  `json:"keys"`
-	Reserved []Network `json:"reserved,omitempty"`
+	Version  int          `json:"version"`
+	Method   string       `json:"method"`
+	Provider string       `json:"provider"`
+	PublicIP string       `json:"public_ip"`
+	DataDir  string       `json:"data_dir"`
+	Change   *Change      `json:"change,omitempty"`
+	Machine  *Machine     `json:"machine,omitempty"`
+	Keys     []string     `json:"keys"`
+	Egress   *GuestEgress `json:"egress,omitempty"`
+	Reserved []Network    `json:"reserved,omitempty"`
 }
 
 type executable struct {
@@ -31,6 +32,7 @@ type executable struct {
 	base Request
 }
 type planningExecutable struct{ executable }
+type managedTAPExecutable struct{ planningExecutable }
 
 // NewExecutable opens a trusted local program speaking One's v1 JSON protocol.
 func NewExecutable(path, name, publicIP, dataDir string, plansNetwork bool) Driver {
@@ -39,6 +41,13 @@ func NewExecutable(path, name, publicIP, dataDir string, plansNetwork bool) Driv
 		return planningExecutable{d}
 	}
 	return d
+}
+
+// NewManagedTAPExecutable opens a bundled Linux runtime with One-managed TAP
+// networking and guest enrollment. Generic v1 packages need neither extension.
+func NewManagedTAPExecutable(path, name, publicIP, dataDir string) Driver {
+	d := executable{path, Request{Version: ProtocolVersion, Provider: name, PublicIP: publicIP, DataDir: dataDir}}
+	return managedTAPExecutable{planningExecutable{d}}
 }
 
 // Drain excess output without buffering it or deadlocking the child.
@@ -114,4 +123,8 @@ func (d executable) SyncKeys(ctx context.Context, m Machine, keys []string) erro
 func (d planningExecutable) PlanNetwork(ctx context.Context, reserved []Network) (n Network, err error) {
 	err = d.call(ctx, Request{Method: "plan_network", Reserved: reserved}, &n)
 	return
+}
+
+func (d managedTAPExecutable) SyncEgress(ctx context.Context, m Machine, manifest GuestEgress) error {
+	return d.call(ctx, Request{Method: "sync_egress", Machine: &m, Egress: &manifest}, &struct{}{})
 }

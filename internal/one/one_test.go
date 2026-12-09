@@ -40,6 +40,57 @@ func fixture(t *testing.T) (*Engine, *Server, string) {
 	}
 	return e, server, token
 }
+
+func TestRestoreOwnerOnlyDatabasePermissions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "one.db")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, file := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Stat(file)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("expected private SQLite storage: %s (%v)", filepath.Base(file), err)
+		}
+	}
+}
+
+func TestManagementClientRequiresDirectResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/login" {
+			t.Error("unexpected second request")
+		}
+		w.Header().Set("Location", "/moved")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	c := APIClient{Profile: Profile{Endpoint: server.URL}}
+	if err := c.Call(context.Background(), "POST", "/login", map[string]string{}, nil); err == nil {
+		t.Fatal("management API accepted a redirect")
+	}
+}
+
+func TestActionRejectsStaleMachineIdentity(t *testing.T) {
+	e, s, owner := fixture(t)
+	vm := createVM(t, e, "managed")
+	r := httptest.NewRequest("POST", "/api/v1/vms/managed/delete", strings.NewReader("{}"))
+	r.Host = e.Config.Listen
+	r.Header.Set("Authorization", "Bearer "+owner)
+	r.Header.Set("If-Match", "previous-identity")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusConflict || e.Store.Get("vm", vm.Name, &vm) != nil || vm.Desired != "running" {
+		t.Fatal("stale action changed the current machine")
+	}
+}
 func req(s *Server, method, path, host, token string, in any, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 	var b bytes.Buffer
 	if in != nil {

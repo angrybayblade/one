@@ -26,7 +26,17 @@ The Next.js app is statically exported and served by Go. Fonts are bundled local
 
 Production cookies use the `__Host-` prefix, Secure, HttpOnly, SameSite=Lax, and no Domain attribute. Guest apps cannot receive or set the dashboard's management cookie. Private-app tickets expire after one minute. Each ticket and app session is bound to the exact hostname and immutable VM ID. Reusing a machine name requires a fresh app login. Logout invalidates the browser session and all app sessions. CLI tokens are revocable and expire after one year. Passwords are bcrypt-hashed; tokens and sessions are stored as SHA-256 hashes. Browser mutations require an exact Origin match; bearer-token clients use explicit authorization instead.
 
-One owns a separate nftables table. Guests can reach host-provided DNS but cannot access host management listeners, including Caddy's administrative API. The bridge provides IPv4 NAT. Incus permits VM-to-VM private traffic for this single-owner POC; egress destination policies are not implemented. Existing provider firewalls and arbitrary host deny rules are not replaced.
+One owns a separate nftables table. Guests can reach host-provided DNS but cannot access host management listeners, including Caddy's administrative API. The bridge provides IPv4 NAT. Incus permits VM-to-VM private traffic for this single-owner POC; outbound credential grants apply to all API paths on each granted HTTPS hostname. General Internet egress remains available. See [outbound credentials](EGRESS.md). Existing provider firewalls and arbitrary host deny rules are not replaced.
+
+## Multi-tenant egress gaps
+
+One currently trusts a single fleet owner. Shared credential names are fleet-wide, and the TLS gateway runs inside the controller with access to its SQLite database. Incus guests share a bridge. Firecracker and QEMU have per-VM TAP interfaces, but their gateway still runs in the controller. The following work is open for a deployment that serves unrelated tenants.
+
+- [ ] **Enforce ownership in the API, database, and gateway.** Derive the tenant from the authenticated session. Scope credential names to that tenant and use tenant-scoped foreign keys so a grant can link only a VM and credential with the same owner. At request time, identify the tenant and VM through the host-managed network attachment and verify the destination and active grant. Test two tenants that both name their VM `playground` and their credential `github`, including overlapping private IPs where supported. Each must be able to list, attach, use, rotate, and revoke only its own credentials.
+- [ ] **Restrict which guests can reach the proxy.** Give each tenant a private gateway network namespace. Route only enrolled VM interfaces to its TLS listener and remove that route when the VM loses its last grant. Check on each supported runtime that an enrolled guest can connect, an unenrolled sibling and another tenant cannot establish a connection, and a reused VM address does not inherit access.
+- [ ] **Separate the gateway from the privileged controller.** Run an unprivileged gateway process per tenant with access only to that tenant’s active grants. Verify under its service identity that it cannot read `one.db`, access another tenant’s credentials, call the controller admin API, or open hypervisor management sockets.
+- [ ] **Make TLS visibility explicit.** Offer an integration hostname for clients that should send ordinary API traffic directly to the upstream. Require explicit per-VM opt-in for transparent routing of an upstream hostname. Document that the gateway can then read even a tool’s separate personal token, plus request and response bodies. Verify ordinary GitHub traffic stays direct until the VM opts in.
+- [ ] **Guard the entire credential path against diagnostic leaks.** Confine raw backend credential handling to one package. Add a CI rule against direct logging and request dumps there. Permit only predefined diagnostic fields such as tenant ID, VM ID, grant ID, status, latency, and byte counts. Disable header and body capture in surrounding middleware, TLS key logging, and gateway core dumps. Exercise enrollment, rotation, injection, passthrough if enabled, and failure responses with distinct fake tokens. Verify that none appear in logs, traces, or management errors.
 
 ## API
 
@@ -47,6 +57,12 @@ All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error"
 | GET / POST | `/vms` | Inventory / create |
 | GET | `/vms/NAME` | VM details and endpoints |
 | POST | `/vms/NAME/ACTION` | start, stop, restart, resize, delete, share |
+| GET / POST | `/credentials` | List shared outbound credential metadata and linked machines, or create a named credential |
+| GET / PUT / DELETE | `/credentials/NAME` | Read metadata, rotate the secret, or remove an unused credential. PUT and DELETE require the credential ID in `If-Match` |
+| PATCH | `/credentials/NAME` | Set `guest_env` for new SSH sessions on linked VMs. An empty string clears the binding. Requires the credential ID in `If-Match` |
+| GET | `/vms/NAME/egress` | Credential grant metadata and guest synchronization state |
+| PUT / DELETE | `/vms/NAME/egress/HOST` | Replace or revoke one outbound grant. Send the machine ID in `If-Match`. The console and CLI also send `credential_id` when attaching a shared credential to bind the selection to that credential’s identity. |
+| POST | `/vms/NAME/egress/sync` | Reapply the current public enrollment to the guest |
 | GET | `/operations` | Persistent operation history |
 | GET | `/operations/ID` | Status and failure detail |
 | GET / POST | `/keys` | List / save SSH public keys |

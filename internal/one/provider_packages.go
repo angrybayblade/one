@@ -62,6 +62,9 @@ func packagedDefinition(name string, p driverPackage, prepare, firewall []byte) 
 			if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 				return nil, fmt.Errorf("%s driver must be executable", name)
 			}
+			if p.builtin {
+				return provider.NewManagedTAPExecutable(path, name, c.PublicIP, c.DataDir), nil
+			}
 			return provider.NewExecutable(path, name, c.PublicIP, c.DataDir, p.manifest.PlanNetwork), nil
 		}}
 }
@@ -103,7 +106,11 @@ func (p driverPackage) files(name, arch string, def providerDefinition) (map[str
 		return nil, err
 	}
 	root := "providers/" + name + "/"
-	return map[string][]byte{root + "provider.json": data, root + "driver": executable, root + "prepare.sh": def.Prepare, root + "firewall.sh": def.Firewall}, nil
+	assets := map[string][]byte{root + "provider.json": data, root + "driver": executable, root + "prepare.sh": def.Prepare, root + "firewall.sh": def.Firewall}
+	if p.builtin {
+		assets[root+"egress-guest.py"] = installer.GuestEgress
+	}
+	return assets, nil
 }
 func availableProviders(only string) (map[string]providerDefinition, error) {
 	all := make(map[string]providerDefinition, len(providers)+2)

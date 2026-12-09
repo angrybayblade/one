@@ -53,6 +53,8 @@ One starts the executable for each call. Read one JSON request from stdin, write
 
 A machine has `id`, `name`, `resources`, and `network`. Each response wraps the result with its protocol version, for example `{"version":1,"result":[]}` for empty inventory. Partial or failed inventory must exit nonzero so One can retain the previous fleet view. The lifecycle and ownership rules below apply to executable and Go implementations alike.
 
+The bundled Linux drivers also accept `sync_egress` with `machine` and `egress` (machine ID, revision, and the complete list of hostname, public CA, and placeholder entries). An entry’s optional `guest_env` names the SSH environment variable for its placeholder. Drivers reconcile the complete manifest, including renamed and removed variables. They check the runtime ID before applying it. The controller keeps upstream credentials and TLS leaf keys on the host. See [outbound credentials](EGRESS.md).
+
 ## Go interface and lifecycle semantics
 
 Create a Go package that implements `metalfleet/provider.Driver`. The package depends only on the Go standard library. The [contract](../provider/provider.go) defines the units, actions, and endpoint types. One owns desired state, operation scheduling, account authentication, app visibility, DNS, and TLS.

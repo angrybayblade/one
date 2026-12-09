@@ -16,3 +16,6 @@ var IncusFirewall []byte
 
 //go:embed linuxvm/driver.py
 var LinuxVM []byte
+
+//go:embed egress-guest.py
+var GuestEgress []byte

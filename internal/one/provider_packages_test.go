@@ -30,6 +30,9 @@ func TestBundledVMMContract(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if len(files["providers/"+name+"/egress-guest.py"]) == 0 {
+				t.Fatal("packaged runtime is missing the helper required by boot and enrollment")
+			}
 			dir := filepath.Join(root, name)
 			if err := os.Mkdir(dir, 0700); err != nil {
 				t.Fatal(err)
@@ -49,6 +52,9 @@ func TestBundledVMMContract(t *testing.T) {
 			driver, err := def.Open(c, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if _, ok := driver.(provider.EgressInstaller); !ok {
+				t.Fatal("bundled runtime lost its enrollment capability")
 			}
 			machine := provider.Machine{ID: id("vm"), Name: "contract", Resources: Resources{CPU: 1, Memory: 1024, Disk: 10}, Network: provider.Network{IP: "10.231.0.2", SSHHost: c.PublicIP, SSHPort: 2201}}
 			providertest.Lifecycle(t, driver, provider.Change{Machine: machine, OperationID: "op-create", CloudInit: "#cloud-config\n"}, Resources{CPU: 2, Memory: 2048, Disk: 11})
@@ -107,6 +113,9 @@ func TestDropInProvider(t *testing.T) {
 	}
 	if _, ok := e.Backend.(provider.NetworkPlanner); ok {
 		t.Fatal("unexpected planner")
+	}
+	if _, ok := e.Backend.(provider.EgressInstaller); ok {
+		t.Fatal("generic v1 provider unexpectedly advertises guest enrollment")
 	}
 	if all, err := e.Backend.Inventory(t.Context()); err != nil || all == nil || len(all) != 0 {
 		t.Fatal(all, err)

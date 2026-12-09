@@ -1,11 +1,14 @@
 package one
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"metalfleet/installer"
 	"net"
 	"os/exec"
 	"slices"
@@ -262,7 +265,7 @@ func waitGuest(ctx context.Context, name string) error {
 		case <-time.After(3 * time.Second):
 		}
 	}
-	if _, err := command(ctx, nil, "exec", name, "--", "cloud-init", "status", "--wait"); err != nil {
+	if err := runGuestHelper(ctx, name, installer.GuestEgress, "-", "--wait-for-cloud-init"); err != nil {
 		return fmt.Errorf("VM booted but cloud-init failed: %w", err)
 	}
 	return nil
@@ -375,4 +378,29 @@ func (b *Incus) PlanNetwork(ctx context.Context, reserved []provider.Network) (p
 		l.Close()
 		return true
 	})
+}
+
+// Only the exit status is needed. Guest output must not enter controller
+// diagnostics or accumulate in an unbounded host-side buffer.
+func runGuestHelper(ctx context.Context, name string, input []byte, args ...string) error {
+	command := []string{"--force-local", "--project", "default", "exec", name, "--mode", "non-interactive", "--", "python3"}
+	cmd := exec.CommandContext(ctx, "incus", append(command, args...)...)
+	cmd.Stdin = bytes.NewReader(input)
+	return cmd.Run()
+}
+
+func (b *Incus) SyncEgress(ctx context.Context, m provider.Machine, manifest provider.GuestEgress) error {
+	owned, err := command(ctx, nil, "config", "get", m.Name, "user.one.id")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(owned)) != m.ID || manifest.Machine != m.ID {
+		return errors.New("guest identity changed")
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	encoded := base64.StdEncoding.EncodeToString(installer.GuestEgress)
+	return runGuestHelper(ctx, m.Name, data, "-c", string(installer.GuestEgress), encoded)
 }

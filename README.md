@@ -73,6 +73,7 @@ one show sandbox
 | --- | --- |
 | [Deployment](docs/DEPLOYMENT.md) | Bare-metal and VPC host requirements, first install, device enrollment, and recovery |
 | [Development](docs/DEVELOPMENT.md) | Live dashboard, simulated and Firecracker guests, builds, and tests |
+| [Outbound credentials](docs/EGRESS.md) | Share a host-stored GitHub, Doppler, or API credential across selected VMs for one API hostname, and rotate the token once |
 | [Architecture and API](docs/ARCHITECTURE.md) | Controller, operation queue, access, networking, and HTTP endpoints |
 | [VM provider contract](docs/VM_PROVIDERS.md) | Implementing and installing a runtime driver |
 | [Real-host acceptance](docs/ACCEPTANCE.md) | Verifying DNS, TLS, guest isolation, persistence, and reboot behavior on your infrastructure |

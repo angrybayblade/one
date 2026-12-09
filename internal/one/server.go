@@ -25,6 +25,7 @@ import (
 type Server struct {
 	Engine     *Engine
 	mux        *http.ServeMux
+	egressWake chan struct{}
 	devSession string // scoped to the lifetime of this preview process
 	mu         sync.Mutex
 	attempts   map[string][]time.Time
@@ -32,7 +33,7 @@ type Server struct {
 }
 
 func NewServer(e *Engine) *Server {
-	s := &Server{Engine: e, attempts: map[string][]time.Time{}}
+	s := &Server{Engine: e, egressWake: make(chan struct{}, 1), attempts: map[string][]time.Time{}}
 	if e.Config.DevLogin {
 		if _, err := developmentTarget(e.Config); err == nil {
 			s.devSession = randomToken()
@@ -54,6 +55,16 @@ func NewServer(e *Engine) *Server {
 	m.HandleFunc("POST /api/v1/vms", s.create)
 	m.HandleFunc("GET /api/v1/vms/{name}", s.vm)
 	m.HandleFunc("POST /api/v1/vms/{name}/{action}", s.action)
+	m.HandleFunc("GET /api/v1/vms/{name}/egress", s.egressRules)
+	m.HandleFunc("POST /api/v1/vms/{name}/egress/sync", s.egressRules)
+	m.HandleFunc("PUT /api/v1/vms/{name}/egress/{host}", s.egressRules)
+	m.HandleFunc("DELETE /api/v1/vms/{name}/egress/{host}", s.egressRules)
+	m.HandleFunc("GET /api/v1/credentials", s.sharedCredentials)
+	m.HandleFunc("POST /api/v1/credentials", s.sharedCredentials)
+	m.HandleFunc("GET /api/v1/credentials/{name}", s.sharedCredentials)
+	m.HandleFunc("PUT /api/v1/credentials/{name}", s.sharedCredentials)
+	m.HandleFunc("PATCH /api/v1/credentials/{name}", s.sharedCredentials)
+	m.HandleFunc("DELETE /api/v1/credentials/{name}", s.sharedCredentials)
 	m.HandleFunc("GET /api/v1/operations", s.operations)
 	m.HandleFunc("GET /api/v1/operations/{id}", s.operation)
 	m.HandleFunc("GET /api/v1/keys", s.keys)
@@ -330,7 +341,7 @@ func (s *Server) host(w http.ResponseWriter, r *http.Request) {
 	var dns any
 	s.Engine.Store.Get("settings", "dns_status", &dns)
 	definition := s.Engine.definition
-	respond(w, 200, map[string]any{"provider": s.Engine.Config.providerName(), "provider_label": definition.Label, "provider_docs": definition.DocsURL, "resize_mode": definition.Resize, "version": BuildID, "dns": dns, "domain": s.Engine.Config.Domain, "public_ip": s.Engine.Config.PublicIP, "demo": s.Engine.Config.Demo, "local_development": s.Engine.Config.localFirecracker(), "capacity": c, "error": health, "dashboard_url": s.Engine.Config.Dashboard()})
+	respond(w, 200, map[string]any{"provider": s.Engine.Config.providerName(), "credential_egress": builtinEgress(s.Engine.Config.providerName()), "provider_label": definition.Label, "provider_docs": definition.DocsURL, "resize_mode": definition.Resize, "version": BuildID, "dns": dns, "domain": s.Engine.Config.Domain, "public_ip": s.Engine.Config.PublicIP, "demo": s.Engine.Config.Demo, "local_development": s.Engine.Config.localFirecracker(), "capacity": c, "error": health, "dashboard_url": s.Engine.Config.Dashboard()})
 }
 func (s *Server) vms(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Engine.VMs()
@@ -374,7 +385,7 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	s.submit(w, r, r.PathValue("action"), r.PathValue("name"), VM{Resources: in.Resources, Port: in.Port, Visibility: in.Visibility})
+	s.submit(w, r, r.PathValue("action"), r.PathValue("name"), VM{ID: r.Header.Get("If-Match"), Resources: in.Resources, Port: in.Port, Visibility: in.Visibility})
 }
 func (s *Server) submit(w http.ResponseWriter, r *http.Request, action, name string, in VM) {
 	op, err := s.Engine.Submit(r.Context(), action, name, in)
@@ -676,6 +687,10 @@ func Serve(ctx context.Context, c Config) error {
 	workers.Add(1)
 	go func() { defer workers.Done(); engine.run(ctx) }()
 	defer func() { cancelServe(); workers.Wait() }()
+	if builtinEgress(c.providerName()) {
+		workers.Add(1)
+		go func() { defer workers.Done(); runEgress(ctx, engine, s.egressWake) }()
+	}
 	if c.DNSFile != "" && !c.Demo {
 		workers.Add(1)
 		go func() {

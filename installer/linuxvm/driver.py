@@ -6,6 +6,8 @@ import fcntl
 import gzip
 import hashlib
 import ipaddress
+import base64
+import shlex
 import json
 import os
 from pathlib import Path
@@ -42,7 +44,8 @@ FC_HASHES = {
 
 
 def run(*args, **kwargs):
-    return subprocess.run(args, check=True, stdout=subprocess.PIPE, **kwargs).stdout
+    kwargs.setdefault("stdout", subprocess.PIPE)
+    return subprocess.run(args, check=True, **kwargs).stdout
 
 
 def read_json(path):
@@ -195,6 +198,7 @@ def firewall(kind):
     rules = "\n".join(forwards)
     Path("/etc/one/provider-input.nft").write_text(
         '        iifname "onetap*" ct direction reply ct state established accept\n'
+        '        iifname "onetap*" iifname . ip saddr @vm_sources ct status dnat tcp dport 7443 accept\n'
         '        iifname "onetap*" drop\n')
     Path("/etc/one/provider-chains.nft").write_text(f"""
     set vm_ports {{ type inet_service; }}
@@ -204,6 +208,7 @@ def firewall(kind):
     }}
     chain vm_nat_in {{
         type nat hook prerouting priority dstnat; policy accept;
+        iifname "onetap*" ip daddr 192.0.2.1 tcp dport 443 redirect to :7443
         iifname "{wan}" ip daddr {public} tcp dport @vm_ports jump vm_ssh
     }}
     chain vm_forward {{
@@ -227,6 +232,7 @@ def firewall(kind):
     Path("/etc/sysctl.d/80-one-vm-forward.conf").write_text("net.ipv4.ip_forward=1\n")
     run("sysctl", "-w", "net.ipv4.ip_forward=1")
     if shutil.which("ufw") and b"Status: active" in run("ufw", "status"):
+        run("ufw", "allow", "in", "on", "onetap+", "from", str(subnet), "to", "any", "port", "7443", "proto", "tcp")
         run("ufw", "route", "allow", "out", "on", wan, "from", str(subnet))
         run("ufw", "route", "allow", "in", "on", wan, "to", str(subnet), "port", "22", "proto", "tcp")
 
@@ -523,7 +529,9 @@ def boot(kind, directory, record):
     # clock over pinned SSH so TLS works before NTP has a chance to synchronize.
     if kind == "firecracker" and platform.machine() == "aarch64" and abs(time.time() - int(guest_time)) > 5:
         ssh(directory, record, f"sudo -n date -s @{int(time.time())}", timeout=10)
-    ssh(directory, record, "sudo -n cloud-init status --wait", timeout=600)
+    helper = Path(__file__).with_name("egress-guest.py").read_bytes()
+    ssh(directory, record, "sudo -n python3 - --wait-for-cloud-init", input=helper, timeout=600,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def shutdown(kind, directory, record):
@@ -642,6 +650,18 @@ def sync_keys(kind, machine, keys):
     return {}
 
 
+def sync_egress(kind, machine, manifest):
+    directory = machine_dir(kind, machine["name"])
+    record = read_json(directory / "record.json")
+    if record["id"] != machine["id"] or manifest["machine"] != record["id"]:
+        raise ValueError("guest identity changed")
+    helper = Path(__file__).with_name("egress-guest.py").read_bytes()
+    command = "sudo -n python3 -c " + shlex.quote(helper.decode()) + " " + base64.b64encode(helper).decode()
+    ssh(directory, record, command, input=json.dumps(manifest).encode(), timeout=45,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {}
+
+
 def dispatch(req):
     if req["version"] != 1 or req["provider"] not in ("qemu", "firecracker"):
         raise ValueError("unsupported provider or protocol")
@@ -657,6 +677,8 @@ def dispatch(req):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if method == "apply":
             return apply(kind, req["change"])
+        if method == "sync_egress":
+            return sync_egress(kind, req["machine"], req["egress"])
         if method == "sync_keys":
             return sync_keys(kind, req["machine"], req["keys"])
     raise ValueError("unknown method")

@@ -40,7 +40,7 @@ case "$1" in
         mkdir -p dist
         CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o dist/one-dev-linux ./cmd/one
         remote 'sudo install -d -m 0700 /var/lib/one-dev/stage'
-        COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist/one-dev-linux installer/linuxvm/driver.py installer/setup-firewall.sh scripts/dev-firecracker-host.sh |
+        COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist/one-dev-linux installer/linuxvm/driver.py installer/egress-guest.py installer/setup-firewall.sh scripts/dev-firecracker-host.sh |
             remote 'sudo tar --touch -xf - -C /var/lib/one-dev/stage'
         # shellcheck disable=SC2029 # All three arguments are validated above.
         remote "sudo sh /var/lib/one-dev/stage/scripts/dev-firecracker-host.sh $2 $3 $4"

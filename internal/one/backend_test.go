@@ -114,7 +114,7 @@ esac
 		t.Fatal(err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-	for _, want := range []string{"exec alpha -- cloud-init status --wait", "config set alpha limits.cpu=2 limits.memory=2048MiB", "config device set alpha root size=20GiB"} {
+	for _, want := range []string{"exec alpha --mode non-interactive -- python3 - --wait-for-cloud-init", "config set alpha limits.cpu=2 limits.memory=2048MiB", "config device set alpha root size=20GiB"} {
 		if !strings.Contains(string(calls), want) {
 			t.Fatalf("missing %s in %s", want, calls)
 		}

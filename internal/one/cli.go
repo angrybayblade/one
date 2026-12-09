@@ -32,6 +32,9 @@ type APIClient struct {
 }
 
 func (a APIClient) Call(ctx context.Context, method, path string, in, out any) error {
+	return a.call(ctx, method, path, in, out, nil)
+}
+func (a APIClient) call(ctx context.Context, method, path string, in, out any, headers http.Header) error {
 	var body io.Reader
 	if in != nil {
 		b, e := json.Marshal(in)
@@ -44,12 +47,20 @@ func (a APIClient) Call(ctx context.Context, method, path string, in, out any) e
 	if e != nil {
 		return e
 	}
+	for key, values := range headers {
+		for _, v := range values {
+			req.Header.Add(key, v)
+		}
+	}
 	req.Header.Set("Authorization", "Bearer "+a.Profile.Token)
 	req.Header.Set("Content-Type", "application/json")
-	client := a.Client
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+	client := http.Client{Timeout: 30 * time.Second}
+	if a.Client != nil {
+		client = *a.Client
 	}
+	// All management endpoints respond directly. A redirect must never replay
+	// a login, device code, or credential body to a different destination.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, e := client.Do(req)
 	if e != nil {
 		return e
@@ -155,6 +166,12 @@ one create NAME [--cpu 1 --memory 1GiB --disk 10GiB]
 one start|stop|restart NAME [--json]
 one delete NAME --yes [--json]
 one resize NAME --cpu 2 --memory 4GiB --disk 30GiB
+one credentials create NAME --host HOST --secret-env VAR [--guest-env VAR] [--header Authorization]
+one credentials set-env NAME VAR|--clear
+one credentials list | one credentials rotate NAME --secret-env VAR | one credentials delete NAME
+one egress grant NAME --credential CREDENTIAL
+one egress grant NAME --host HOST --secret-env VAR [--guest-env VAR] [--header Authorization]
+one egress revoke NAME --host HOST | one egress list|sync NAME
 one share NAME --port 8000 --visibility private|public|disabled
 one ssh NAME [-- SSH options or remote command]
 one open NAME [--print]
@@ -165,6 +182,10 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		return nil
 	}
 	switch args[0] {
+	case "credentials":
+		return credentialsCLI(ctx, args[1:], out, errOut)
+	case "egress":
+		return egressCLI(ctx, args[1:], out, errOut)
 	case "providers":
 		if len(args) != 1 {
 			return errors.New("usage: one providers")

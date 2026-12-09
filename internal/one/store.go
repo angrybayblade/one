@@ -51,7 +51,20 @@ func OpenStore(dir string) (*Store, error) {
 	if e != nil {
 		return nil, e
 	}
-	f.Close()
+	// OpenFile's creation mode does not repair permissions on a restored DB.
+	// WAL and rollback journals can also contain recoverable credentials.
+	if err := f.Chmod(0600); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.Chmod(path+suffix, 0600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
 	db, e := sql.Open("sqlite", path)
 	if e != nil {
 		return nil, e
@@ -142,6 +155,9 @@ func (s *Store) Finish(v VM, op Operation, deleted bool) error {
 	}
 	defer tx.Rollback()
 	if deleted {
+		if _, err = tx.Exec(`DELETE FROM records WHERE (kind='egress' AND json_extract(data,'$.machine_id')=?) OR (kind='egress-sync' AND id=?)`, v.ID, v.ID); err != nil {
+			return err
+		}
 		_, err = tx.Exec(`DELETE FROM records WHERE kind='vm' AND id=?`, v.Name)
 	} else {
 		b, e := json.Marshal(v)

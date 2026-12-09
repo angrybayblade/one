@@ -112,6 +112,9 @@ func (e *Engine) Submit(ctx context.Context, action, name string, input VM) (Ope
 		if !exists {
 			return op, errors.New("VM not found")
 		}
+		if input.ID != "" && input.ID != v.ID {
+			return op, errors.New("machine identity changed; refresh the machine and retry")
+		}
 		switch action {
 		case "start", "restart":
 			v.Desired = "running"

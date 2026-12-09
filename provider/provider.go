@@ -105,3 +105,23 @@ const (
 	ResizeStopped     ResizeMode = "stopped"
 	ResizeOnline      ResizeMode = "online"
 )
+
+// GuestEgress is the complete public enrollment for a machine. The package
+// never receives upstream credentials, CA signing keys, or gateway leaf keys.
+type GuestEgress struct {
+	Machine  string       `json:"machine"`
+	Revision int64        `json:"revision"`
+	Entries  []EgressHost `json:"entries"`
+}
+type EgressHost struct {
+	GuestEnv    string `json:"guest_env,omitempty"`
+	Host        string `json:"host"`
+	CA          string `json:"ca"`
+	Placeholder string `json:"placeholder"`
+}
+
+// EgressInstaller is optional. A driver verifies the immutable VM identity
+// before applying the manifest, including an empty manifest after revocation.
+type EgressInstaller interface {
+	SyncEgress(context.Context, Machine, GuestEgress) error
+}

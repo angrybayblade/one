@@ -16,6 +16,7 @@ fi
 touch "$state/owned"
 install -d -m 0700 /etc/one "$ONE_PROVIDER_DIR/firecracker"
 driver="$ONE_PROVIDER_DIR/firecracker/driver"
+install -m 0644 installer/egress-guest.py "$ONE_PROVIDER_DIR/firecracker/egress-guest.py"
 # Publish complete executables while existing processes can finish using the old copy.
 if ! cmp -s installer/linuxvm/driver.py "$driver" || [ ! -e "$state/prepared" ]; then
     rm -f "$state/prepared"
