@@ -4,6 +4,8 @@ One turns a Linux server into a personal VM host. Run `one up dev` to create a p
 
 This is a single-owner proof of concept inspired by exe.dev. Each installation manages one host with Incus, Firecracker, QEMU/KVM, or a compatible executable provider. On a deployed host, One configures guest networking, Cloudflare DNS, and HTTPS through Caddy. Apps start private.
 
+Release `0.1.0` includes encrypted outbound credentials and automatic migration of existing grants. Back up the fleet encryption key separately when upgrading. Run `one version` to check the installed CLI. [Credential storage and recovery](docs/EGRESS.md#credential-storage-and-recovery) · [Next release cycle](PLAN.md#next-release-cycle)
+
 ## Try it locally
 
 Install Go 1.26 or later, Node.js 24 or later with npm, and Make. From a terminal run the following.

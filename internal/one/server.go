@@ -341,7 +341,7 @@ func (s *Server) host(w http.ResponseWriter, r *http.Request) {
 	var dns any
 	s.Engine.Store.Get("settings", "dns_status", &dns)
 	definition := s.Engine.definition
-	respond(w, 200, map[string]any{"provider": s.Engine.Config.providerName(), "credential_egress": builtinEgress(s.Engine.Config.providerName()), "provider_label": definition.Label, "provider_docs": definition.DocsURL, "resize_mode": definition.Resize, "version": BuildID, "dns": dns, "domain": s.Engine.Config.Domain, "public_ip": s.Engine.Config.PublicIP, "demo": s.Engine.Config.Demo, "local_development": s.Engine.Config.localFirecracker(), "capacity": c, "error": health, "dashboard_url": s.Engine.Config.Dashboard()})
+	respond(w, 200, map[string]any{"provider": s.Engine.Config.providerName(), "credential_egress": builtinEgress(s.Engine.Config.providerName()), "provider_label": definition.Label, "provider_docs": definition.DocsURL, "resize_mode": definition.Resize, "version": Version, "build_id": BuildID, "dns": dns, "domain": s.Engine.Config.Domain, "public_ip": s.Engine.Config.PublicIP, "demo": s.Engine.Config.Demo, "local_development": s.Engine.Config.localFirecracker(), "capacity": c, "error": health, "dashboard_url": s.Engine.Config.Dashboard()})
 }
 func (s *Server) vms(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Engine.VMs()

@@ -19,6 +19,8 @@ import (
 	"metalfleet/provider"
 )
 
+const Version = "0.1.0"
+
 // BuildID is set by the release builder to bind dashboard assets to a release.
 var BuildID = "development"
 

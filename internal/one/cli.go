@@ -159,6 +159,7 @@ one serve [--provider NAME | --demo] [--listen 127.0.0.1:7080 --data .one --asse
 one login --endpoint https://one.example.com [--key PATH] [--no-browser]
           [--skip-ssh-key] [--token-env ONE_TOKEN --yes]
 one providers
+one version
 one host status [--json]
 one list [--json]
 one show NAME [--json]
@@ -182,6 +183,12 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		return nil
 	}
 	switch args[0] {
+	case "version", "--version":
+		if len(args) != 1 {
+			return errors.New("usage: one version")
+		}
+		_, err := fmt.Fprintln(out, "one", Version)
+		return err
 	case "credentials":
 		return credentialsCLI(ctx, args[1:], out, errOut)
 	case "egress":

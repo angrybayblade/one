@@ -16,6 +16,17 @@ The original loopback installer and its regression tests remain available for co
 
 The local Firecracker setup exercises KVM guests. Bare-metal installations still need verification of guest boot and disk growth on the chosen runtime, public DNS and TLS, provider firewall rules, service recovery, and host reboot. Follow the [real-host acceptance procedure](docs/ACCEPTANCE.md).
 
+## Next release cycle
+
+Keep the single-owner experience and `one up NAME`. A controller on an ordinary VPS should be able to place a VM on any enrolled host with sufficient CPU, memory, and disk.
+
+- Enroll each host with its own authenticated agent identity. Run the existing VM provider on the host and report its capacity, capabilities, inventory, and last contact.
+- Reserve resources on one host and persist its identity with the VM and create operation in the same transaction. Existing fleets adopt their current host and keep their VM IDs, disks, and URLs.
+- Keep public DNS, TLS, and upstream credential keys on the controller. Route app traffic and credentialed egress through the owning host. Identify guests by host and VM so private IP ranges can overlap.
+- Reconcile each host independently. A disconnected host retains ownership of its VMs and disks. Retry operations there after reconnect.
+
+The first acceptance test uses one controller and two agents. Disconnect one agent during a create, provision a VM on the healthy host, then reconnect the first. Verify that each VM exists once, with its original disk, SSH access, and app URL.
+
 ## Deferred
 
-Multi-host scheduling, server ordering, OS provisioning, domain registration/delegation, custom egress policies, arbitrary TCP/UDP publishing, portless SSH gateways, backups/replication, custom app domains, teams/billing, and agent integrations.
+Server ordering, OS provisioning, domain registration/delegation, custom egress policies, arbitrary TCP/UDP publishing, portless SSH gateways, backups/replication, custom app domains, teams/billing, and agent integrations.
