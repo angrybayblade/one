@@ -164,7 +164,7 @@ func (s *Server) sharedCredentials(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c := sharedCredential{ID: id("shared"), Name: name, Host: create.Host, Header: create.Header, GuestEnv: create.GuestEnv, Machines: []string{}}
-		err := e.Store.Put("egress-credential", name, map[string]string{"id": c.ID, "host": c.Host, "header": c.Header, "secret": create.Secret, "guest_env": create.GuestEnv})
+		err := e.Store.writeShared(c, create.Secret)
 		if err != nil {
 			fail(w, 500, errors.New("cannot save shared credential"))
 			return
@@ -188,7 +188,7 @@ func (s *Server) sharedCredentials(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method {
 		case "PUT":
-			_, err = e.Store.db.Exec(`UPDATE records SET data=json_set(data,'$.secret',?) WHERE kind='egress-credential' AND id=?`, rotation.Secret, name)
+			err = e.Store.writeShared(c, rotation.Secret)
 		case "PATCH":
 			if c.GuestEnv != *setting.GuestEnv {
 				c.GuestEnv = *setting.GuestEnv

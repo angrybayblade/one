@@ -10,10 +10,15 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"metalfleet/internal/secretstore"
+
 	_ "modernc.org/sqlite"
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db   *sql.DB
+	keys *secretstore.Keyring
+}
 
 // Hold a separate SQLite write lock for the lifetime of this controller. The
 // fleet database stays available to bootstrap and normal API transactions.
@@ -70,11 +75,16 @@ func OpenStore(dir string) (*Store, error) {
 		return nil, e
 	}
 	db.SetMaxOpenConns(1)
-	if _, e = db.Exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS credential_hash ON records(json_extract(data,'$.hash')) WHERE kind='credential';`); e != nil {
+	if _, e = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS credential_hash ON records(json_extract(data,'$.hash')) WHERE kind='credential';`); e != nil {
 		db.Close()
 		return nil, e
 	}
-	return &Store{db}, nil
+	store := &Store{db: db}
+	if err := store.initEgressStorage(dir); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("opening encrypted egress storage: %w", err)
+	}
+	return store, nil
 }
 func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) Put(kind, id string, v any) error {

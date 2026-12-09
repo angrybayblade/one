@@ -35,7 +35,17 @@ one egress revoke worker --host api.github.com
 one credentials delete github-reader
 ```
 
-The API and CLI return credential names, hosts, headers and linked machines. The secret value is write-only through the management API. Shared values are stored in the controller’s mode-0600 SQLite database alongside machine-only credentials. The database and its backups contain recoverable secrets and rely on host filesystem permissions and any disk or backup encryption you configure.
+The API and CLI return credential names, hosts, headers and linked machines. The secret value is write-only through the management API. The gateway decrypts the upstream value after it validates the guest placeholder.
+
+## Credential storage and recovery
+
+One encrypts shared tokens, machine-specific tokens, guest placeholders, and gateway TLS private keys before writing them to SQLite. It uses AES-256-GCM with a fresh random nonce and authenticates the record identity, hostname, header, and field with each value. Credential names, hostnames, certificates, and machine assignments remain readable for management and routing.
+
+On a standard installation One creates a controller-owned key at `/etc/one/egress.key`. For a custom data directory, the default key is in a sibling directory, for example `/srv/fleet.keys/egress.key` for `/srv/fleet`. A secret manager can provision the default file before first startup or set `ONE_EGRESS_KEY_FILE` to the absolute path of a mounted key. Supply the same path to both `one bootstrap` and `one serve`. The file must contain exactly 32 raw random bytes, be owned by the controller’s OS user, and have mode `0400` or `0600`. Keep it outside the database backup. One reads the key at startup and never generates a replacement for an encrypted fleet.
+
+Back up the key separately with restricted access. To restore, stop the controller, restore a consistent SQLite backup and its matching key, then start One. The controller refuses to start with a missing or mismatched key. Losing the key prevents recovery of encrypted credentials. An administrator with access to the running controller or both the database and key can still recover them.
+
+The first startup after upgrade encrypts legacy records in one transaction, compacts SQLite and truncates its write-ahead log. Allow free disk space for compaction. Existing grants, SSH environment variables and guest trust survive migration. Earlier backups and filesystem snapshots can still contain plaintext. Protect or retire those copies under your retention policy and rotate upstream tokens if a copy was exposed.
 
 ## GitHub
 
@@ -90,6 +100,6 @@ Enrollment adds the granted hostname to the guest’s hosts file at `192.0.2.1`.
 
 Each VM/hostname grant has a dedicated CA and leaf certificate. Only the public CA is installed in the guest. The controller discards the CA signing key after issuing the leaf. The leaf is valid for one year. Reapplying a grant in its final 30 days issues a new certificate and synchronizes guest trust. Clients must use the guest’s hostname mapping, TCP HTTPS, and a trust store containing the installed CA. Certificate pinning, mutual TLS, and request-signing schemes require separate integration.
 
-The controller stores upstream credentials and gateway leaf keys in the host’s owner-only fleet database. Protect its backups as credentials. The management API exposes grant metadata. The gateway forwards request bodies and returns upstream responses to the guest, so grant access to API hosts you trust to handle the credential. Direct connections to other destinations remain available under the host’s usual egress policy.
+The management API exposes grant metadata. The gateway forwards request bodies and returns upstream responses to the guest, so grant access to API hosts you trust to handle the credential. Direct connections to other destinations remain available under the host’s usual egress policy.
 
 The architecture guide tracks the isolation and diagnostics work required before unrelated tenants share a controller. See [multi-tenant egress gaps](ARCHITECTURE.md#multi-tenant-egress-gaps).

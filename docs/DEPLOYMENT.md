@@ -86,6 +86,8 @@ Re-run the original `one up ... --host ... --domain ...` command to retry instal
 
 One stores desired state and operation history in `/var/lib/one/one.db`. Running operations are retried after controller restart, and previously running VMs are started after host reboot. Missing instances are marked missing rather than recreated with empty disks. Existing `user.metalfleet.managed=true` Incus VMs are imported with their SSH endpoints preserved and app visibility private. Do not manage the same host concurrently with the legacy local dashboard or external Incus mutations.
 
+Back up the outbound credential encryption key separately from the fleet database. The production default is `/etc/one/egress.key`. Restore the matching key before starting a restored controller. [Credential storage and recovery](EGRESS.md#credential-storage-and-recovery)
+
 If administrator setup expires before completion, run the following over your existing server SSH access to issue a new setup credential.
 
 ```sh

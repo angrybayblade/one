@@ -113,9 +113,13 @@ func TestSharedCredentialAcrossMachines(t *testing.T) {
 	}
 	var grants []egressGrant
 	for _, vm := range []VM{alpha, beta} {
-		var g egressGrant
-		if err := e.Store.Get("egress", vm.ID+"/"+host, &g); err != nil || g.Credential != c.Name || g.Secret != "" {
+		var row storedGrant
+		if err := e.Store.Get("egress", vm.ID+"/"+host, &row); err != nil || row.Credential != c.Name || row.Secret != "" {
 			t.Fatal("grant must store a reference only")
+		}
+		g, err := e.Store.grantForUpdate(vm.ID + "/" + host)
+		if err != nil {
+			t.Fatal(err)
 		}
 		grants = append(grants, g)
 	}

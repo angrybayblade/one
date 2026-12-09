@@ -1,4 +1,6 @@
 .one/
+*.keys/
+egress.key
 .hill-climb/
 .env
 .env.*

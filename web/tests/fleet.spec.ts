@@ -18,7 +18,7 @@ test.beforeAll(async () => {
       "--listen",
       "127.0.0.1:17080",
       "--data",
-      dir,
+      join(dir, "fleet"),
       "--assets",
       resolve("out"),
       ...(process.env.ONE_E2E_DEV_UI

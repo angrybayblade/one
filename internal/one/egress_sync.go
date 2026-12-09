@@ -39,7 +39,11 @@ func (e *Engine) saveEgressPolicy(vm VM, grantID, method string, g *egressGrant)
 	defer tx.Rollback()
 	switch method {
 	case "PUT":
-		data, err := json.Marshal(g)
+		sealed, err := e.Store.sealGrant(grantID, g)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(sealed)
 		if err != nil {
 			return err
 		}
@@ -81,7 +85,7 @@ func (e *Engine) enrollments(id string) ([]egressEnrollment, error) {
 		coalesce(json_extract(g.data,'$.credential'),''),
 		CASE WHEN coalesce(json_extract(g.data,'$.credential'),'')=''
 			THEN coalesce(json_extract(g.data,'$.guest_env'),'') ELSE coalesce(json_extract(c.data,'$.guest_env'),'') END,
-		json_extract(g.data,'$.ca'), json_extract(g.data,'$.placeholder')
+		json_extract(g.data,'$.ca'), json_extract(g.data,'$.sealed_placeholder')
 		FROM records g LEFT JOIN records c ON c.kind='egress-credential' AND c.id=json_extract(g.data,'$.credential')
 		WHERE g.kind='egress' AND json_extract(g.data,'$.machine_id')=? ORDER BY g.id`, id)
 	if err != nil {
@@ -92,6 +96,11 @@ func (e *Engine) enrollments(id string) ([]egressEnrollment, error) {
 	for rows.Next() {
 		var entry egressEnrollment
 		if err := rows.Scan(&entry.Host, &entry.Header, &entry.Credential, &entry.GuestEnv, &entry.CA, &entry.Placeholder); err != nil {
+			return nil, err
+		}
+		scope := grantScope(id+"/"+entry.Host, entry.Host, entry.Header, entry.Credential)
+		entry.Placeholder, err = e.Store.keys.Unseal(entry.Placeholder, scope.field("placeholder"))
+		if err != nil {
 			return nil, err
 		}
 		result = append(result, entry)

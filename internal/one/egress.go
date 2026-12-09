@@ -179,8 +179,7 @@ func (s *Server) egressRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.Header = header
-		var g egressGrant
-		err = e.Store.Get("egress", id, &g)
+		g, err := e.Store.grantForUpdate(id)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			fail(w, 500, errors.New("cannot read grant"))
 			return
@@ -227,13 +226,19 @@ type egressGateway struct {
 
 // Bind both TLS and HTTP to the live machine identity, including on reused
 // connections. Each stage selects only the material it consumes.
-const liveEgressGrant = ` FROM records vm JOIN records rule ON rule.kind='egress'
-    AND rule.id=json_extract(vm.data,'$.id') || '/' || ?
-    WHERE vm.kind='vm' AND json_extract(vm.data,'$.private_ip')=?
+const egressJoin = ` FROM records vm JOIN records rule ON rule.kind='egress'
+    AND rule.id=json_extract(vm.data,'$.id') || '/' || ?`
+const egressPeer = ` WHERE vm.kind='vm' AND json_extract(vm.data,'$.private_ip')=?
     AND json_extract(vm.data,'$.state')='running' AND json_extract(vm.data,'$.desired_state')='running'`
 
+const liveEgressGrant = egressJoin + egressPeer
+const liveEgressGrantWithShared = egressJoin + ` LEFT JOIN records c ON c.kind='egress-credential'
+	AND c.id=json_extract(rule.data,'$.credential') AND json_extract(c.data,'$.host')=json_extract(rule.data,'$.host')
+	AND json_extract(c.data,'$.header')=json_extract(rule.data,'$.header')` + egressPeer
+
 type requestCredential struct {
-	Header, Placeholder, Secret string
+	Header, Placeholder, SealedSecret string
+	secretScope                       egressScope
 }
 
 func (g *egressGateway) lookup(peer, host string) (requestCredential, error) {
@@ -242,23 +247,36 @@ func (g *egressGateway) lookup(peer, host string) (requestCredential, error) {
 	if err != nil {
 		return cred, err
 	}
-	err = g.store.db.QueryRow(`SELECT json_extract(rule.data,'$.header'), json_extract(rule.data,'$.placeholder'),
-	    CASE WHEN coalesce(json_extract(rule.data,'$.credential'),'')='' THEN json_extract(rule.data,'$.secret')
-	    ELSE (SELECT json_extract(c.data,'$.secret') FROM records c WHERE c.kind='egress-credential'
-	        AND c.id=json_extract(rule.data,'$.credential') AND json_extract(c.data,'$.host')=json_extract(rule.data,'$.host')
-	        AND json_extract(c.data,'$.header')=json_extract(rule.data,'$.header')) END`+liveEgressGrant, host, ip).
-		Scan(&cred.Header, &cred.Placeholder, &cred.Secret)
+	var id, shared, sharedID, placeholder string
+	err = g.store.db.QueryRow(`SELECT rule.id, json_extract(rule.data,'$.header'), json_extract(rule.data,'$.sealed_placeholder'),
+		coalesce(json_extract(rule.data,'$.credential'),''), coalesce(json_extract(c.data,'$.id'),''),
+		CASE WHEN coalesce(json_extract(rule.data,'$.credential'),'')='' THEN json_extract(rule.data,'$.sealed_secret')
+		ELSE json_extract(c.data,'$.sealed_secret') END`+liveEgressGrantWithShared, host, ip).
+		Scan(&id, &cred.Header, &placeholder, &shared, &sharedID, &cred.SealedSecret)
+	if err != nil {
+		return cred, err
+	}
+	grant := grantScope(id, host, cred.Header, shared)
+	cred.Placeholder, err = g.store.keys.Unseal(placeholder, grant.field("placeholder"))
+	cred.secretScope = grant
+	if shared != "" {
+		cred.secretScope = sharedScope(shared, sharedID, host, cred.Header)
+	}
 	return cred, err
 }
 
 func (g *egressGateway) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	ip, _, err := net.SplitHostPort(hello.Conn.RemoteAddr().String())
-	var cert, key []byte
-	if err != nil || g.store.db.QueryRowContext(hello.Context(), `SELECT json_extract(rule.data,'$.cert'),
-	    json_extract(rule.data,'$.key')`+liveEgressGrant, hello.ServerName, ip).Scan(&cert, &key) != nil {
+	var id, header, shared, cert, sealed string
+	if err != nil || g.store.db.QueryRowContext(hello.Context(), `SELECT rule.id, json_extract(rule.data,'$.header'),
+	    coalesce(json_extract(rule.data,'$.credential'),''), json_extract(rule.data,'$.cert'), json_extract(rule.data,'$.sealed_key')`+liveEgressGrant, hello.ServerName, ip).Scan(&id, &header, &shared, &cert, &sealed) != nil {
 		return nil, errors.New("no egress grant")
 	}
-	pair, err := tls.X509KeyPair(cert, key)
+	key, err := g.store.keys.Unseal(sealed, grantScope(id, hello.ServerName, header, shared).field("key"))
+	if err != nil {
+		return nil, err
+	}
+	pair, err := tls.X509KeyPair([]byte(cert), []byte(key))
 	return &pair, err
 }
 func (g *egressGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +332,11 @@ func (g *egressGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out.Header.Set(key, v)
 		}
 	}
-	secret := grant.Secret
+	secret, err := g.store.keys.Unseal(grant.SealedSecret, grant.secretScope.field("secret"))
+	if err != nil {
+		deny()
+		return
+	}
 	if grant.Header == "Authorization" {
 		secret = "Bearer " + secret
 	}
