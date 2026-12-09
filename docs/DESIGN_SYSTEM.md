@@ -1,4 +1,4 @@
-# One design system — v1.0.2
+# One design system — v1.0.3
 
 This is the approved baseline used by the main console and `/design/`. The showroom remains a local place to review future changes; its sliders do not update the console's approved defaults.
 
@@ -25,6 +25,7 @@ Use these existing definitions when adding screens. Keep screen layout in the ap
 | Functional text | 12–13 px; 10–11 px for secondary technical annotations |
 | Controls | 32 px height, 4 px radius |
 | Panels | 5 px radius, 16 px grid gutter, shallow edges and soft shadows |
+| Layout | Keep related items close together. Align repeated fields and actions on shared edges, with matching sizes, equal gutters, and balanced outer padding. |
 | Tables | 56 px rows; hover at 4% white and selected state at 7% white |
 | Materials | Roughness 0.48, brush depth 0.8 |
 | Silver surface | Shader base 0.58 + finish lift 0.124 = 0.704, preserving the approved 10% increase over 0.64 |
@@ -32,6 +33,14 @@ Use these existing definitions when adding screens. Keep screen layout in the ap
 | Status | Restrained green, amber, red, and neutral indicators with text labels |
 
 The console masthead follows the selected material, including silver steel in Silver mode. Primary navigation stays labeled at phone widths. The inventory moves above host details on phones. Silver preserves the approved foreground: steel panels with dark text, light page headings, and the original controls. Only the surrounding canvas is set to neutral black rather than near-black. Mixed uses graphite surfaces and steel primary actions. Graphite uses dark surfaces throughout. Secondary controls remain graphite, preserving separation from a silver plate.
+
+## Compact layouts
+
+Size each panel to its content. Keep an empty setting to a heading, a short state message, and its action. In populated lists, align identifying details, values, and row actions along consistent columns.
+
+Pair related form fields in equal-width columns. Align the inputs even when a label wraps, and place helper text where it leaves neighboring controls level. Group actions in their own row. When space gets tight, stack fields or switch to labeled rows before any control overflows or hangs alone. Check empty, editing, and populated states at desktop and phone widths.
+
+Keep short edits such as a route change beside the values they affect. Open multi-field or conditional editors in a console dialog with one action footer. Use a single 40 px row for credential records, a dedicated hostname column, and local horizontal scrolling on narrow screens. Give icon-only row actions a borderless 32 px target, an accessible name, a hover state, and a visible keyboard focus ring.
 
 ## Rendering and interaction
 

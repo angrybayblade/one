@@ -20,7 +20,8 @@ textarea {
 button {
   cursor: pointer;
 }
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -108,12 +109,16 @@ small {
 .one-app form {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 12px;
+}
+.one-app select,
+.one-app input:not([type="checkbox"]):not([type="radio"]) {
+  height: var(--one-control-height);
+  padding-block: 0;
 }
 .one-app select {
   color-scheme: dark;
 }
-.one-app .icon-button,
 .one-app .text-button,
 .one-app .danger-button {
   padding: 5px;
@@ -123,7 +128,6 @@ small {
   color: var(--face-muted);
   font-size: 11px;
 }
-.one-app .icon-button:hover,
 .one-app .text-button:hover {
   background: #71889b1a;
   color: var(--face-text);
@@ -131,9 +135,6 @@ small {
 .one-app .danger,
 .one-app .danger-button {
   color: #b86e65;
-}
-.one-app .icon-button {
-  flex-shrink: 0;
 }
 .one-app .danger-button {
   margin-left: auto;
@@ -192,14 +193,13 @@ small {
 .one-app .fleet-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 18px;
+  gap: 8px;
+  padding: 8px var(--one-gutter);
   border-top: 1px solid var(--rule);
   border-bottom: 1px solid var(--rule);
 }
 .one-app .search {
-  width: 240px;
+  width: min(24rem, 100%);
   min-width: 0;
   display: flex;
   align-items: center;
@@ -212,7 +212,8 @@ small {
   border-radius: 3px;
   color: #8296a7;
 }
-.one-app .search input {
+.one-app .search input:not([type]) {
+  height: 100%;
   padding: 0;
   border: 0;
   background: transparent;
@@ -343,43 +344,35 @@ small {
   align-items: center;
   gap: 5px;
 }
+/* Empty lists keep the explanation and optional action on a single strip. */
 .one-app .empty {
   display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 12px;
-  padding: 44px 20px;
-  text-align: center;
+  padding: 12px var(--one-gutter);
   color: var(--face-muted);
+  overflow-wrap: anywhere;
 }
-.one-app .empty-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 52px;
-  height: 52px;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: #192b3d12;
-  color: var(--face-muted);
-  margin-bottom: 3px;
+.one-app .empty > svg {
+  flex: none;
+}
+.one-app .empty > div {
+  flex: 1;
+  min-width: 0;
 }
 .one-app .empty h3 {
-  font-size: 18px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: -0.3px;
   color: var(--face-text);
 }
 .one-app .empty p {
   font-size: 12px;
-  max-width: 360px;
-  line-height: 1.7;
 }
-.one-app .empty > button {
-  margin-top: 8px;
+.one-app .detail-panel > .empty {
+  padding: 0;
 }
 .one-app .detail-panel {
-  padding: 18px;
+  padding: var(--one-gutter);
 }
 .one-app .back-to-machines {
   display: inline-flex;
@@ -423,7 +416,7 @@ small {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 18px;
+  margin-bottom: 12px;
   gap: 12px;
 }
 .one-app .section-heading h2 {
@@ -431,10 +424,18 @@ small {
   align-items: center;
   gap: 8px;
 }
-.one-app .detail-columns {
+/* SSH and HTTP share the same two tracks as the network route editor. */
+.one-app :is(.detail-columns, .machine-route, .route-row) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) minmax(19rem, 0.8fr);
+  align-items: end;
+  gap: var(--one-gutter);
+}
+.one-app .detail-columns > small {
+  align-self: center;
+}
+.one-app :is(.detail-columns, .machine-route) .field-label {
+  margin-bottom: 4px;
 }
 .one-app .field-label {
   display: flex;
@@ -450,8 +451,8 @@ small {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 8px 9px;
-  margin-bottom: 7px;
+  min-height: var(--one-control-height);
+  padding: 0 4px 0 9px;
   border: 1px solid #90a6b442;
   border-radius: 3px;
   background: #131d26;
@@ -480,8 +481,8 @@ small {
   align-items: center;
   gap: 9px;
   border-top: 1px solid var(--rule);
-  padding-top: 17px;
-  margin-top: 17px;
+  padding-top: 12px;
+  margin-top: 12px;
 }
 .one-app .toast {
   position: fixed;
@@ -525,43 +526,32 @@ small {
 .one-app .alert.error .icon-button {
   color: #d1a69e;
 }
-.one-app .network-summary {
+.one-app .routing-summary {
+  margin-bottom: var(--one-gutter);
+}
+.one-app .routing-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  border-top: 1px solid var(--rule);
+}
+.one-app .routing-facts > div {
+  padding: 10px var(--one-gutter);
+}
+.one-app .routing-facts > div + div {
+  border-inline-start: 1px solid var(--rule);
+}
+.one-app .routing-facts dt {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 21px;
-  border: 1px solid #b4c7d738;
-  border-radius: 5px;
-  box-shadow:
-    inset 0 1px #e7f2ff0c,
-    0 1px 2px #0003;
-  margin-bottom: 16px;
-  color: var(--face-text);
-}
-.one-app .network-symbol {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 46px;
-  height: 46px;
-  flex-shrink: 0;
-  border: 1px solid var(--rule);
-  border-radius: 5px;
-  background: #1c344b13;
-  color: var(--face-muted);
-}
-.one-app .network-summary h2 {
-  font-size: 17px;
+  gap: 6px;
   font-weight: 600;
 }
-.one-app .network-summary p {
+.one-app .routing-facts dd {
+  margin: 4px 0 0;
   font-size: 12px;
-  line-height: 1.7;
   color: var(--face-muted);
-  margin-top: 7px;
-}
-.one-app .network-summary code {
-  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 .one-app .pill {
   display: flex;
@@ -576,48 +566,25 @@ small {
   white-space: nowrap;
   margin-left: auto;
 }
-.one-app .network-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin-bottom: 20px;
-}
-.one-app .info-card {
-  padding: 21px;
-}
-.one-app .info-card h3 {
-  font-size: 15px;
-  font-weight: 600;
-  margin: 13px 0 8px;
-}
-.one-app .info-card p {
-  font-size: 12px;
-  line-height: 1.8;
-  color: var(--face-muted);
-}
 .one-app .route-row {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 16px;
-  padding: 18px;
+  padding: 10px var(--one-gutter);
   border-top: 1px solid var(--rule);
 }
 .one-app .route-row.highlight {
-  background: #ffffff0a;
+  background: var(--one-row-hover);
 }
 .one-app .machine-route {
-  flex-direction: row;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  gap: 10px;
   margin-top: 12px;
 }
-.one-app .machine-route label:first-child {
-  flex: 1 1 76px;
+.one-app .route-controls {
+  display: grid;
+  grid-template-columns: minmax(4rem, 1fr) minmax(8rem, 2fr) auto;
+  align-items: end;
+  gap: 8px;
 }
-.one-app .machine-route label:nth-child(2) {
-  flex: 2 1 142px;
+.one-app .route-controls label {
+  min-width: 0;
+  gap: 4px;
 }
 .one-app .route-machine {
   display: flex;
@@ -639,28 +606,16 @@ small {
   margin-top: 5px;
   overflow-wrap: anywhere;
 }
-.one-app .route-row label {
-  font-size: 11px;
-}
-.one-app .route-row input {
-  width: 82px;
-}
-.one-app .route-row select {
-  font-size: 11px;
-}
-.one-app .route-row > button {
-  align-self: flex-end;
-}
 .one-app .activity-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 6rem 8rem;
   align-items: center;
-  gap: 13px;
-  padding: 17px 18px;
+  gap: 10px;
+  padding: 8px var(--one-gutter);
   border-top: 1px solid var(--rule);
 }
-.one-app .activity-row > div {
-  flex: 1;
-  min-width: 0;
+.one-app .activity-row > span {
+  justify-self: start;
 }
 .one-app .activity-row strong {
   font-size: 12px;
@@ -670,7 +625,7 @@ small {
   display: block;
   font-size: 10px;
   color: var(--face-muted);
-  margin-top: 5px;
+  margin-top: 2px;
   overflow-wrap: anywhere;
 }
 .one-app .activity-row time {
@@ -703,36 +658,54 @@ small {
 }
 .one-app .settings-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--one-gutter);
 }
 .one-app .appearance-setting {
   grid-column: 1 / -1;
   flex-wrap: wrap;
 }
 .one-app .section-description {
-  padding: 0 18px 18px;
+  padding: 0 var(--one-gutter) 10px;
   font-size: 12px;
   line-height: 1.7;
   color: var(--face-muted);
 }
 .one-app .settings-form {
-  padding: 18px;
+  padding: 10px var(--one-gutter);
   border-top: 1px solid var(--rule);
 }
-.one-app .settings-form > button {
-  align-self: flex-start;
+.one-app :is(.token-form, .key-form) {
+  display: grid;
+  align-items: end;
+  gap: 8px;
+}
+.one-app .token-form {
+  grid-template-columns: minmax(0, 24rem) auto;
+  justify-content: start;
+}
+.one-app .key-form {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+}
+.one-app .key-form textarea {
+  height: var(--one-control-height);
+  min-height: var(--one-control-height);
+  padding-block: 5px;
 }
 .one-app .credential-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 15px 18px;
+  padding: 4px var(--one-gutter);
   border-top: 1px solid var(--rule);
   color: var(--face-muted);
 }
 .one-app .credential-row > div {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr);
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
 }
@@ -747,7 +720,6 @@ small {
   display: block;
   font-size: 10px;
   color: var(--face-dim);
-  margin-top: 4px;
   overflow-wrap: anywhere;
 }
 .one-app .token-reveal {
@@ -761,22 +733,21 @@ small {
   margin-bottom: 10px;
 }
 .one-app .installation {
-  grid-column: 1/-1;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 22px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px var(--one-gutter);
+  padding: 12px var(--one-gutter);
 }
-.one-app .installation > .field-label {
-  width: 100%;
+.one-app .installation > :is(.field-label, .alert) {
+  grid-column: 1 / -1;
+  margin: 0;
 }
-.one-app .installation > div {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex: 1;
-  min-width: 100px;
+.one-app .installation > div:not(.alert) {
+  display: grid;
+  gap: 2px;
   font-size: 11px;
   color: var(--face-muted);
+  overflow-wrap: anywhere;
 }
 .one-app .installation code {
   font-size: 11px;
@@ -816,7 +787,7 @@ small {
   align-items: flex-start;
   justify-content: space-between;
   gap: 18px;
-  margin-bottom: 24px;
+  margin-bottom: 16px;
 }
 .one-app .modal h2 {
   font-size: 23px;
@@ -835,7 +806,7 @@ small {
   justify-content: flex-end;
   gap: 9px;
   border-top: 1px solid var(--rule);
-  padding-top: 17px;
+  padding-top: 12px;
 }
 .one-app .resource-fields {
   display: grid;
@@ -1009,24 +980,17 @@ small {
   .one-app .content {
     padding: 27px 24px 20px;
   }
-  .one-app .route-row {
-    flex-wrap: wrap;
+}
+@media (max-width: 700px) {
+  .one-app :is(.detail-columns, .machine-route, .route-row) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
   }
-  .one-app .route-machine {
-    min-width: 100%;
+  .one-app .key-form {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 800px) {
-  .one-app .detail-columns,
-  .one-app .settings-grid {
-    grid-template-columns: 1fr;
-  }
-  .one-app .network-summary {
-    flex-wrap: wrap;
-  }
-  .one-app .network-summary .pill {
-    margin-left: 62px;
-  }
   .one-app .auth-art {
     padding: 30px;
   }
@@ -1088,42 +1052,27 @@ small {
   .one-app .detail-actions .danger-button {
     margin-left: 0;
   }
-  .one-app .network-grid {
-    grid-template-columns: 1fr;
+  .one-app .routing-facts {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .one-app .network-summary {
-    padding: 17px;
-    gap: 12px;
-  }
-  .one-app .network-summary > div:nth-child(2) {
-    width: calc(100% - 60px);
-  }
-  .one-app .network-summary h2 {
-    font-size: 15px;
-  }
-  .one-app .network-summary p {
-    font-size: 11px;
-  }
-  .one-app .network-summary .pill {
-    margin-left: 58px;
-  }
-  .one-app .route-row {
-    padding: 15px;
-    gap: 11px;
-  }
-  .one-app .route-row input {
-    width: 72px;
-  }
-  .one-app .route-row label {
-    font-size: 10px;
+  .one-app .routing-facts > div + div {
+    border-inline-start: 0;
+    border-top: 1px solid var(--rule);
   }
   .one-app .activity-row {
-    flex-wrap: wrap;
-    padding: 15px;
-    gap: 10px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 2px 8px;
   }
   .one-app .activity-row time {
-    margin-left: 40px;
+    grid-column: 2 / -1;
+    text-align: left;
+  }
+  .one-app .credential-row > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .one-app .installation {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .one-app .activity-row strong {
     font-size: 11px;
@@ -1204,7 +1153,13 @@ small {
 }
 
 .one-app .cli-onboarding {
-  border-bottom: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: var(--one-gutter);
+}
+.one-app .cli-onboarding + .section-description {
+  padding-top: 8px;
 }
 .one-app .cli-onboarding p {
   margin: 0;
@@ -1218,7 +1173,7 @@ small {
   overflow-wrap: anywhere;
 }
 .one-app .manual-key summary {
-  padding: 18px 20px;
+  padding: 10px var(--one-gutter);
   cursor: pointer;
   color: var(--face-muted);
   font-size: 12px;
@@ -1228,7 +1183,7 @@ small {
 }
 
 .one-app .access-status-list {
-  padding: 18px 20px;
+  padding: 10px var(--one-gutter);
   border-top: 1px solid var(--rule);
 }
 .one-app .access-status-row {
@@ -1236,7 +1191,7 @@ small {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-top: 12px;
+  margin-top: 6px;
   font-size: 11px;
 }
 .one-app .access-status-row > span:last-child {
@@ -1463,7 +1418,7 @@ small {
   font: 500 11px var(--one-mono);
 }
 .one-app .fleet-heading {
-  min-height: 47px;
+  min-height: 44px;
   border-bottom: 0;
 }
 .one-app .fleet-heading > div {
@@ -1605,7 +1560,7 @@ small {
 
 .one-app .fleet-layout {
   grid-template-areas: "capacity connection" "inventory inventory";
-  row-gap: 20px;
+  row-gap: var(--one-gutter);
 }
 .one-app .host-capacity {
   grid-area: capacity;
@@ -1620,5 +1575,141 @@ small {
   .one-app .fleet-layout {
     grid-template-areas: "capacity" "inventory" "connection";
     row-gap: 14px;
+  }
+}
+
+.one-app .credentials-panel {
+  grid-column: 1 / -1;
+  container-type: inline-size;
+}
+.one-app .credential-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px var(--one-gutter);
+}
+.one-app .credential-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.3;
+}
+.one-app .credential-heading h2 svg {
+  flex: none;
+}
+.one-app .credential-heading p {
+  color: var(--face-muted);
+  font-size: 12px;
+  margin: 3px 0 0 24px;
+}
+.one-app .credential-table {
+  border-top: 1px solid var(--rule);
+}
+.one-app .credential-table th,
+.one-app .credential-table td {
+  padding-inline: 8px;
+}
+.one-app .credential-table td {
+  height: calc(var(--one-control-height) + 8px);
+  padding-block: 3px;
+}
+.one-app .credential-table :is(th, td):first-child {
+  padding-left: var(--one-gutter);
+}
+.one-app .credential-table :is(th, td):last-child {
+  width: 1%;
+  text-align: right;
+  padding-right: var(--one-gutter);
+}
+.one-app .credential-table strong {
+  color: var(--face-text);
+  font-size: 13px;
+}
+.one-app .credential-table a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.one-app .credential-tools {
+  display: flex;
+  justify-content: flex-end;
+}
+.one-app .panel-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px var(--one-gutter);
+  border-top: 1px solid var(--rule);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.one-app .grant-preview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.one-app .grant-preview dt,
+.one-app .form-hint {
+  color: var(--face-muted);
+  font-size: 12px;
+}
+.one-app .grant-preview dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+.one-app .form-hint a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.one-app .credential-load-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--one-gutter) 10px;
+}
+.one-app .credential-editor {
+  gap: 12px;
+}
+.one-app .credential-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.one-app .credential-editor label {
+  justify-content: flex-end;
+  gap: 4px;
+}
+@container (max-width: 420px) {
+  .one-app .credential-add-suffix {
+    display: none;
+  }
+}
+@media (max-width: 480px) {
+  .one-app .credential-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+}
+
+@media (max-width: 700px) {
+  .one-app .cli-onboarding {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
+@media (max-width: 440px) {
+  .one-app .empty {
+    flex-wrap: wrap;
+  }
+  .one-app .empty > :is(button, a) {
+    flex-basis: 100%;
+  }
+  .one-app .route-controls {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  }
+  .one-app .route-controls > button {
+    grid-column: 1 / -1;
   }
 }

@@ -199,7 +199,7 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   });
   await expect(page.locator(".one-app")).toHaveAttribute(
     "data-design-version",
-    "1.0.2",
+    "1.0.3",
   );
   await expect(page.locator(".one-app")).toHaveAttribute(
     "data-finish",
@@ -270,6 +270,31 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   await expect(
     page.getByText("Connect this computer", { exact: true }),
   ).toBeVisible();
+  const shared = page.getByRole("region", { name: "Shared outbound credentials" });
+  await shared.getByRole("button", { name: "Add credential" }).click();
+  await expect(dialog).toHaveAccessibleName("Add credential");
+  await dialog.getByLabel("Credential name").fill("github-reader");
+  await dialog.getByLabel("API hostname").fill("api.github.com");
+  await dialog.getByLabel("SSH variable").fill("GH_TOKEN");
+  const headerField = await dialog.getByLabel("Credential header").boundingBox();
+  const variableField = await dialog.getByLabel("SSH variable").boundingBox();
+  expect(variableField?.y).toBe(headerField?.y);
+  expect(variableField?.height).toBe(headerField?.height);
+  await dialog.getByLabel("Credential value").fill("fixture-create-value");
+  await dialog.getByRole("button", { name: "Create credential" }).click();
+  await shared.getByRole("button", { name: "Edit environment for github-reader" }).click();
+  await expect(dialog.getByLabel("SSH variable")).toHaveValue("GH_TOKEN");
+  await dialog.getByLabel("SSH variable").fill("GITHUB_TOKEN");
+  await dialog.getByRole("button", { name: "Save environment" }).click();
+  await expect(shared.getByText("GITHUB_TOKEN", { exact: true })).toBeVisible();
+  await shared.getByRole("button", { name: "Rotate github-reader" }).click();
+  await expect(dialog.getByLabel("New credential value")).toHaveValue("");
+  await dialog.getByLabel("New credential value").fill("fixture-rotate-value");
+  await dialog.getByRole("button", { name: "Save rotation" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Rotated github-reader" })).toContainText("Rotated github-reader");
+  await shared.getByRole("button", { name: "Delete github-reader" }).click();
+  await dialog.getByRole("button", { name: "Confirm deletion" }).click();
+  await expect(shared.getByText("No shared credentials yet.")).toBeVisible();
   const { publicKey } = generateKeyPairSync("ed25519");
   const rawKey = publicKey
     .export({ type: "spki", format: "der" })
@@ -436,6 +461,59 @@ test("owner can create, resize, publish, manage credentials and delete machines"
     page.getByRole("heading", { name: "Good to have you back." }),
   ).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("machine grants keep a compact row and a keyboard-accessible editor on phones", async ({ page }) => {
+  const credential = { id: "test-key", name: "reader", host: "api.example.org", header: "Authorization", guest_env: "EXAMPLE_TOKEN", machines: [] };
+  const vm = {
+    id: "test-vm", name: "grant-test", state: "running", private_ip: "10.0.0.2",
+    resources: { cpu: 1, memory_mib: 1024, disk_gib: 10 }, http_port: 8000,
+    visibility: "private", url: "https://grant-test.example.org", created_at: "2026-01-01T00:00:00Z",
+  };
+  const rule = { ...credential, credential: credential.name };
+  let granted = false;
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.slice("/api/v1".length);
+    if (path === "/vms/grant-test/egress/" + credential.host) {
+      const method = route.request().method();
+      expect(route.request().headers()["if-match"]).toBe(vm.id);
+      if (method === "PUT") expect(route.request().postDataJSON()).toEqual({ credential: "reader", credential_id: credential.id });
+      else expect(method).toBe("DELETE");
+      granted = method === "PUT";
+    }
+    if (path.startsWith("/vms/grant-test/egress")) {
+      await route.fulfill({ json: { state: "synced", rules: granted ? [rule] : [] } });
+      return;
+    }
+    const fixtures: Record<string, unknown> = {
+      "/session": { authenticated: true }, "/host": { credential_egress: true, provider_label: "Test runtime" },
+      "/vms": [vm], "/credentials": [credential], "/keys": [], "/tokens": [], "/operations": [],
+    };
+    await route.fulfill({ json: fixtures[path] });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/machines/grant-test/");
+  const panel = page.getByRole("region", { name: "Outbound credentials", exact: true });
+  const trigger = panel.getByRole("button", { name: "Configure grant" });
+  const dialog = page.getByRole("dialog", { name: "Configure grant" });
+  await trigger.click();
+  const source = dialog.getByLabel("Credential source");
+  await expect(source).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Save grant" })).toBeDisabled();
+  await source.selectOption("machine-only:");
+  await expect(dialog.getByLabel("Upstream credential")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await source.selectOption("reader");
+  await expect(dialog.getByText("EXAMPLE_TOKEN")).toBeVisible();
+  await dialog.getByRole("button", { name: "Save grant" }).click();
+  const row = panel.getByRole("row").filter({ hasText: "reader" });
+  await expect(row.getByText(credential.host, { exact: true })).toBeVisible();
+  expect((await row.boundingBox())?.height).toBe(40);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await row.getByRole("button", { name: "Revoke grant for api.example.org" }).click();
+  await expect(panel.getByText("No credentials attached.")).toBeVisible();
 });
 
 test("steel showroom renders WebGL, responds to controls and keeps actions isolated", async ({

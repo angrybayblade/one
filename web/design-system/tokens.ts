@@ -1,7 +1,7 @@
 import type { SteelSettings } from "./steel-surface";
 
 // One design system v1.0. Change this baseline deliberately, with a /design review.
-export const DESIGN_SYSTEM_VERSION = "1.0.2";
+export const DESIGN_SYSTEM_VERSION = "1.0.3";
 export const APPROVED_MATERIAL: Readonly<SteelSettings> = Object.freeze({
   finish: "silver",
   roughness: 0.48,

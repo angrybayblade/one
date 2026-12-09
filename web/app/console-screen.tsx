@@ -11,6 +11,10 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { api } from "./api";
+import { Modal } from "./console-modal";
+import { SharedCredentialsPanel } from "./shared-credentials-panel";
+import { EgressPanel } from "./egress-panel";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -124,6 +128,7 @@ type Host = {
   public_ip: string;
   demo: boolean;
   local_development?: boolean;
+  credential_egress?: boolean;
   error: string;
   capacity: {
     total: Resources;
@@ -134,25 +139,6 @@ type Host = {
 };
 type Session = { authenticated: boolean; needs_setup: boolean; demo: boolean };
 type Tab = "machines" | "network" | "activity" | "settings";
-async function api<T>(
-  path: string,
-  method = "GET",
-  body?: unknown,
-): Promise<T> {
-  const r = await fetch("/api/v1" + path, {
-    method,
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await r.json();
-  if (!r.ok) {
-    if (r.status === 401 && path !== "/login" && path !== "/setup")
-      window.dispatchEvent(new Event("one-session-expired"));
-    throw new Error(data.error || "Request failed");
-  }
-  return data;
-}
 const size = (m: number) =>
   m >= 1024 ? `${Number((m / 1024).toFixed(1))} GiB` : `${m} MiB`;
 const date = (d: string) =>
@@ -252,43 +238,45 @@ function AppRouteForm({
       onSubmit={submit}
     >
       {children}
-      <label>
-        Guest port
-        <input
-          name="port"
-          type="number"
-          min={1}
-          max={65535}
-          required
-          disabled={saving}
-          value={port}
-          onChange={(e) =>
-            setPortDraft(
-              e.target.value === String(vm.http_port) ? null : e.target.value,
-            )
-          }
-        />
-      </label>
-      <label>
-        Visibility
-        <select
-          name="visibility"
-          disabled={saving}
-          value={visibility}
-          onChange={(e) =>
-            setVisibilityDraft(
-              e.target.value === vm.visibility ? null : e.target.value,
-            )
-          }
-        >
-          <option value="private">Private · owner only</option>
-          <option value="public">Public · anyone</option>
-          <option value="disabled">Disabled</option>
-        </select>
-      </label>
-      <Button kind="dark" type="submit" disabled={!canSave}>
-        {saving ? "Saving…" : "Save route"}
-      </Button>
+      <div className="route-controls">
+        <label>
+          Guest port
+          <input
+            name="port"
+            type="number"
+            min={1}
+            max={65535}
+            required
+            disabled={saving}
+            value={port}
+            onChange={(e) =>
+              setPortDraft(
+                e.target.value === String(vm.http_port) ? null : e.target.value,
+              )
+            }
+          />
+        </label>
+        <label>
+          Visibility
+          <select
+            name="visibility"
+            disabled={saving}
+            value={visibility}
+            onChange={(e) =>
+              setVisibilityDraft(
+                e.target.value === vm.visibility ? null : e.target.value,
+              )
+            }
+          >
+            <option value="private">Private · owner only</option>
+            <option value="public">Public · anyone</option>
+            <option value="disabled">Disabled</option>
+          </select>
+        </label>
+        <Button kind="dark" type="submit" disabled={!canSave}>
+          {saving ? "Saving…" : "Save route"}
+        </Button>
+      </div>
     </form>
   );
 }
@@ -302,114 +290,6 @@ function Badge({ state }: { state: string }) {
         ? "red"
         : "neutral";
   return <StatusLight state={tone}>{state}</StatusLight>;
-}
-function Modal({
-  title,
-  subtitle,
-  children,
-  close,
-  pending = false,
-}: {
-  title: string;
-  subtitle?: string;
-  children: ReactNode;
-  close: () => void;
-  pending?: boolean;
-}) {
-  const panel = useRef<HTMLElement>(null);
-  const dismiss = useRef(close);
-  const working = useRef(pending);
-  dismiss.current = close;
-  working.current = pending;
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    const background = Array.from(
-      document.querySelectorAll<HTMLElement>(".app-shell > :not(.overlay)"),
-    );
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    background.forEach((el) => {
-      el.inert = true;
-    });
-    const focusable = () =>
-      Array.from(
-        panel.current?.querySelectorAll<HTMLElement>(
-          'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]',
-        ) || [],
-      ).filter((el) => el.getClientRects().length > 0);
-    const firstInput =
-      panel.current?.querySelector<HTMLElement>("input, textarea");
-    (
-      firstInput ||
-      panel.current?.querySelector<HTMLElement>(".modal-actions button") ||
-      panel.current
-    )?.focus();
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (!working.current) dismiss.current();
-      }
-      if (e.key === "Tab") {
-        const items = focusable();
-        const first = items[0],
-          last = items[items.length - 1];
-        if (!first) {
-          e.preventDefault();
-          panel.current?.focus();
-        } else if (
-          e.shiftKey &&
-          (document.activeElement === first ||
-            document.activeElement === panel.current)
-        ) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", handler);
-    return () => {
-      document.removeEventListener("keydown", handler);
-      document.body.style.overflow = overflow;
-      background.forEach((el) => {
-        el.inert = false;
-      });
-      if (previous?.isConnected) previous.focus();
-    };
-  }, []);
-  return (
-    <div className="overlay" onClick={() => !pending && close()}>
-      <section
-        ref={panel}
-        tabIndex={-1}
-        aria-busy={pending}
-        className="modal"
-        data-steel="control"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <header>
-          <div>
-            <h2>{title}</h2>
-            {subtitle && <p>{subtitle}</p>}
-          </div>
-          <button
-            className="icon-button"
-            disabled={pending}
-            aria-label="Close dialog"
-            onClick={close}
-          >
-            <X size={19} />
-          </button>
-        </header>
-        {children}
-      </section>
-    </div>
-  );
 }
 function ResourceFields({
   value,
@@ -829,7 +709,7 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
   const action = async (v: VM, kind: string, body: unknown = {}) => {
     setError("");
     try {
-      const op = await api<Operation>(`/vms/${v.name}/${kind}`, "POST", body);
+      const op = await api<Operation>(`/vms/${v.name}/${kind}`, "POST", body, { "If-Match": v.id });
       setOps((prev) => [...prev, op]);
       setNotice(`${v.name}: ${kind} queued`);
       await load();
@@ -1387,25 +1267,25 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                   </div>
                 ) : filtered.length === 0 ? (
                   <div className="empty">
-                    <div className="empty-icon">
-                      <Box size={28} />
+                    <Box size={20} />
+                    <div>
+                      <h3>
+                        {connectionError && !host
+                          ? "Fleet unavailable"
+                          : vms.length
+                            ? "No matching machines"
+                            : "No machines yet"}
+                      </h3>
+                      <p>
+                        {connectionError && !host
+                          ? "Check your connection and try refreshing again."
+                          : vms.length
+                            ? "Try another name or status."
+                            : host?.local_development
+                              ? "Create a Firecracker VM with a persistent disk and a local app URL."
+                              : "Create your first machine. Your network, disk, and HTTPS are taken care of."}
+                      </p>
                     </div>
-                    <h3>
-                      {connectionError && !host
-                        ? "Fleet unavailable"
-                        : vms.length
-                          ? "No matching machines"
-                          : "No machines yet"}
-                    </h3>
-                    <p>
-                      {connectionError && !host
-                        ? "Check your connection and try refreshing again."
-                        : vms.length
-                          ? "Try another name or status."
-                          : host?.local_development
-                            ? "Create a Firecracker VM with a persistent disk and a local app URL."
-                            : "Create your first machine. Your network, disk, and HTTPS are taken care of."}
-                    </p>
                     {vms.length > 0 && (
                       <Button
                         kind="dark"
@@ -1444,9 +1324,8 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                 <p role="status">Loading machine…</p>
               ) : (
                 <div className="empty">
-                  <Box size={24} />
-                  <h2>Machine not found</h2>
-                  <p>There is no machine named {slug} on this host.</p>
+                  <Box size={20} />
+                  <div><h2>Machine not found</h2><p>There is no machine named {slug} on this host.</p></div>
                   <Link href="/machines/">View machines</Link>
                 </div>
               )}
@@ -1562,20 +1441,28 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                       <code>{`one ssh ${active.name}`}</code>
                       <Copy value={`one ssh ${active.name}`} />
                     </div>
-                    <small className="muted">
-                      {session.demo
-                        ? "Guest SSH is available on an installed host."
-                        : !keys.length
-                          ? "Connect your CLI once to enable SSH access."
-                          : active.access_status === "error"
-                            ? active.access_error
-                            : active.access_status === "pending"
-                              ? active.state === "stopped"
-                                ? "Access changes apply on next start."
-                                : "Updating approved devices…"
-                              : "Access is managed through your approved devices."}
-                    </small>
                   </div>
+                  <small className="muted">
+                    {session.demo
+                      ? "Guest SSH is available on an installed host."
+                      : !keys.length
+                        ? "Connect your CLI once to enable SSH access."
+                        : active.access_status === "error"
+                          ? active.access_error
+                          : active.access_status === "pending"
+                            ? active.state === "stopped"
+                              ? "Access changes apply on next start."
+                              : "Updating approved devices…"
+                            : "Access is managed through your approved devices."}
+                  </small>
+                </div>
+                <AppRouteForm
+                  key={active.id}
+                  className="machine-route"
+                  vm={active}
+                  disabled={busy(ops, active.name)}
+                  onSave={saveRoute}
+                >
                   <div>
                     <span className="field-label">APP URL</span>
                     <div className="code-copy">
@@ -1585,67 +1472,34 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                           <Copy value={active.url} label="Copy app URL" />
                         )}
                     </div>
-                    <AppRouteForm
-                      key={active.id}
-                      className="machine-route"
-                      vm={active}
-                      disabled={busy(ops, active.name)}
-                      onSave={saveRoute}
-                    />
                   </div>
-                </div>
+                </AppRouteForm>
               </SteelPanel>
+              {host?.credential_egress && (
+                <EgressPanel key={active.id} name={active.name} id={active.id} running={active.state === "running"} />
+              )}
             </div>
           )}
           {tab === "network" && (
             <>
-              <div className="network-summary" data-steel="graphite">
-                <div className="network-symbol">
-                  <Globe2 size={28} />
-                </div>
-                <div>
-                  <h2>App routing</h2>
-                  <p>
-                    <code>*.{host?.domain || "your-domain"}</code>{" "}
-                    {host?.local_development
-                      ? "opens guest apps through this computer’s development server."
-                      : "routes to your host. DNS and TLS are managed automatically."}
-                  </p>
-                </div>
-                <span className="pill">
-                  <ShieldCheck size={14} />
-                  {host?.local_development
-                    ? "Local HTTP"
-                    : host?.demo
-                      ? "Simulated"
-                      : "Automatic TLS"}
-                </span>
-              </div>
-              <div className="network-grid">
-                <SteelPanel className="info-card">
-                  <span className="field-label">
-                    <ArrowDownLeft size={15} />
-                    INGRESS
+              <SteelPanel className="routing-summary" label="App routing">
+                <div className="fleet-heading">
+                  <h2><Globe2 size={16} />App routing</h2>
+                  <span className="pill"><ShieldCheck size={14} />
+                    {host?.local_development ? "Local HTTP" : host?.demo ? "Simulated" : "Automatic TLS"}
                   </span>
-                  <h3>Private unless you say otherwise.</h3>
-                  <p>
-                    Each machine has its own{" "}
-                    {host?.local_development ? "local HTTP" : "HTTPS"} URL. Make
-                    an app public when it’s ready, or keep it behind your login.
-                  </p>
-                </SteelPanel>
-                <SteelPanel className="info-card">
-                  <span className="field-label">
-                    <ArrowUpRight size={15} />
-                    EGRESS
-                  </span>
-                  <h3>Internet, included.</h3>
-                  <p>
-                    Your VM provider configures guest DNS and outbound
-                    connectivity.
-                  </p>
-                </SteelPanel>
-              </div>
+                </div>
+                <dl className="routing-facts">
+                  <div>
+                    <dt><ArrowDownLeft size={14} />Ingress</dt>
+                    <dd><code>*.{host?.domain || "your-domain"}</code> routes to your {host?.local_development ? "development server" : "host"}. Each app starts private.</dd>
+                  </div>
+                  <div>
+                    <dt><ArrowUpRight size={14} />Egress</dt>
+                    <dd>Your VM provider manages guest DNS and outbound internet access.</dd>
+                  </div>
+                </dl>
+              </SteelPanel>
               <SteelPanel className="fleet-panel">
                 <div className="fleet-heading">
                   <h2>App routes</h2>
@@ -1653,15 +1507,15 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                 </div>
                 {!vms.length && (
                   <div className="empty">
-                    <Network size={28} />
-                    <h3>No app routes yet</h3>
+                    <Network size={20} />
+                    <div><h3>No app routes yet</h3>
                     <p>
                       Create a machine to get{" "}
                       {host?.local_development
                         ? "a local app URL"
                         : "a managed HTTPS URL"}
                       .
-                    </p>
+                    </p></div>
                   </div>
                 )}
                 {vms.map((v) => (
@@ -1698,9 +1552,8 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
               </div>
               {!ops.length && (
                 <div className="empty">
-                  <Layers3 size={28} />
-                  <h3>A fresh start</h3>
-                  <p>Your fleet’s changes will appear here.</p>
+                  <Layers3 size={20} />
+                  <div><h3>No operations yet</h3><p>Machine operations will appear here.</p></div>
                 </div>
               )}
               {[...ops].reverse().map((o) => (
@@ -1744,17 +1597,13 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                   </h2>
                 </div>
                 <p className="section-description">
-                  Approve your computer once to access every machine. New
-                  machines automatically use your approved keys. Revoking a key
-                  removes it from running machines; stopped machines update on
-                  next start. Existing SSH sessions stay open.
+                  Approved keys apply to every machine. Revocations apply to running machines now and stopped machines on next start. Existing sessions stay open.
                 </p>
                 <div className="settings-form cli-onboarding">
-                  <strong>Connect this computer</strong>
-                  <p className="muted small">
-                    Run this in your terminal, then approve the matching code in
-                    your browser. No API token is needed.
-                  </p>
+                  <div>
+                    <strong>Connect this computer</strong>
+                    <p className="muted small">Run this command and approve the code in your browser. One registers your public key and creates a local key if needed.</p>
+                  </div>
                   <div className="code-copy">
                     <code>{`one login --endpoint ${typeof window !== "undefined" ? window.location.origin : "https://one.example.com"}`}</code>
                     <Copy
@@ -1762,16 +1611,10 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                       label="Copy CLI login command"
                     />
                   </div>
-                  <p className="muted small">
-                    Sign in with your owner password if asked. One registers
-                    your public key after approval and creates a local key if
-                    needed. Your private key stays on your computer.
-                  </p>
                 </div>
                 {!keys.length && (
                   <p className="section-description">
-                    No devices approved yet. You can create machines now and
-                    connect your CLI when you’re ready.
+                    No approved devices yet.
                   </p>
                 )}
                 {keys.map((k) => (
@@ -1828,7 +1671,7 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                 <details className="manual-key">
                   <summary>Add a public key manually</summary>
                   <form
-                    className="settings-form"
+                    className="settings-form key-form"
                     onSubmit={(e) => {
                       const form = e.currentTarget;
                       runForm(e, async (data) => {
@@ -1857,7 +1700,7 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                         name="key"
                         required
                         placeholder="ssh-ed25519 AAAA…"
-                        rows={3}
+                        rows={2}
                       />
                     </label>
                     <Button kind="dark" disabled={submitting}>
@@ -1875,9 +1718,7 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                   </h2>
                 </div>
                 <p className="section-description">
-                  Advanced automation credentials. CLI login uses browser
-                  approval. Tokens grant full fleet access. A new token is shown
-                  once. Revoking a token immediately blocks its future requests.
+                  Tokens grant full fleet access for automation. Each value is shown once. Revoking a token blocks future requests immediately.
                 </p>
                 {newToken && (
                   <div className="token-reveal">
@@ -1918,7 +1759,7 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                   </div>
                 ))}
                 <form
-                  className="settings-form"
+                  className="settings-form token-form"
                   onSubmit={(e) => {
                     const form = e.currentTarget;
                     runForm(e, async (data) => {
@@ -1948,7 +1789,8 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                   </Button>
                 </form>
               </SteelPanel>
-              <SteelPanel className="info-card installation">
+              {host && <SharedCredentialsPanel guestGrants={!!host.credential_egress} onNotice={setNotice} />}
+              <SteelPanel className="installation">
                 <span className="field-label">
                   <Server size={15} />
                   INSTALLATION
@@ -1989,7 +1831,6 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
         <Modal
           pending={submitting}
           title="A new machine."
-          subtitle="A persistent computer, ready for whatever comes next."
           close={() => setCreating(false)}
         >
           <form

@@ -362,7 +362,7 @@ export function Showroom({ section }: { section?: Section }) {
                       Material controls
                     </h2>
                     <button
-                      className={s.iconButton}
+                      className="icon-button"
                       aria-label="Reset material controls"
                       title="Reset material controls"
                       onClick={() => setSettings(defaults)}
@@ -535,20 +535,23 @@ export function Showroom({ section }: { section?: Section }) {
                     </div>
                     <div className={s.hairline} />
                     <div className={s.toolRow}>
-                      <div className={s.iconGroup}>
+                      <div className={s.iconGroup} role="group" aria-label="Preview machine actions">
                         <button
+                          className="icon-button"
                           aria-label="Start preview"
                           onClick={() => notify("Start action preview")}
                         >
                           <Play size={12} />
                         </button>
                         <button
+                          className="icon-button"
                           aria-label="Pause preview"
                           onClick={() => notify("Pause action preview")}
                         >
                           <Pause size={12} />
                         </button>
                         <button
+                          className="icon-button"
                           aria-label="Power preview"
                           onClick={() => notify("Power action preview")}
                         >
@@ -556,7 +559,7 @@ export function Showroom({ section }: { section?: Section }) {
                         </button>
                       </div>
                       <span className={s.toolNote}>
-                        Shallow bevel. Positive feedback.
+                        32 px action targets.
                       </span>
                       <button
                         className={s.smallButton}
@@ -1057,7 +1060,7 @@ export function Showroom({ section }: { section?: Section }) {
                           </td>
                           <td>
                             <button
-                              className={s.rowAction}
+                              className="icon-button"
                               aria-label={`${machine.state === "running" ? "Stop" : "Start"} ${machine.name} preview`}
                               onClick={() => {
                                 setMachines((old) =>
