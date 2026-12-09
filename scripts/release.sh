@@ -17,7 +17,7 @@ for arch in amd64 arm64; do
     cp -R web/out/. "$bundle/web/"
     cp README.md PLAN.md LICENSE "$bundle/"
     cp -R docs "$bundle/"
-    COPYFILE_DISABLE=1 tar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf "$stage/$name.tar.gz" -C "$stage" "$name"
 done
 (cd "$stage" && shasum -a 256 one-linux-*.tar.gz > SHA256SUMS)
 go build -trimpath -o "$stage/one" ./cmd/one

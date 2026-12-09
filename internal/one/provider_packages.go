@@ -39,7 +39,7 @@ func packageRoot() string {
 	}
 	const local = "/etc/one/providers.d"
 	const deployed = "/opt/one/current/providers"
-	if _, err := os.Stat(local); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(local); errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		if installed, err := os.Stat(deployed); err == nil && installed.IsDir() {
 			return deployed
 		}
@@ -124,6 +124,11 @@ func availableProviders(only string) (map[string]providerDefinition, error) {
 	}
 	entries, err := os.ReadDir(packageRoot())
 	if errors.Is(err, fs.ErrNotExist) {
+		return all, nil
+	}
+	// Listing built-ins also works for workstation users on an installed host,
+	// where the controller's default configuration directory is private.
+	if only == "" && os.Getenv("ONE_PROVIDER_DIR") == "" && errors.Is(err, fs.ErrPermission) {
 		return all, nil
 	}
 	if err != nil {
