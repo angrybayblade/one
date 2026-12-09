@@ -24,7 +24,7 @@ import {
   Box,
   Check,
   ChevronRight,
-  Clipboard,
+  BookOpen,
   Code2,
   Cpu,
   ExternalLink,
@@ -54,6 +54,7 @@ import {
   AppDesignSystem,
   AppearanceControl,
   Button,
+  Copy,
   LogoMark,
 } from "../design-system/components";
 
@@ -137,7 +138,7 @@ type Host = {
     free_disk_gib: number;
   };
 };
-type Session = { authenticated: boolean; needs_setup: boolean; demo: boolean };
+type Session = { authenticated: boolean; needs_setup: boolean; password_configured?: boolean; demo: boolean };
 type Tab = "machines" | "network" | "activity" | "settings";
 const size = (m: number) =>
   m >= 1024 ? `${Number((m / 1024).toFixed(1))} GiB` : `${m} MiB`;
@@ -151,27 +152,6 @@ const date = (d: string) =>
 const busy = (ops: Operation[], name: string) =>
   ops.some((o) => o.vm === name && ["pending", "running"].includes(o.status));
 
-function Copy({ value, label = "Copy" }: { value: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      className="icon-button"
-      title={copied ? "Copied" : label}
-      aria-label={copied ? "Copied" : label}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1600);
-        } catch {
-          window.prompt("Copy this value", value);
-        }
-      }}
-    >
-      {copied ? <Check size={15} /> : <Clipboard size={15} />}
-    </button>
-  );
-}
 function AppLink({ vm }: { vm: VM }) {
   if (vm.visibility === "disabled")
     return <span className="muted">App access is disabled</span>;
@@ -342,36 +322,30 @@ function ResourceFields({
   );
 }
 
-function DeviceApproval({ code, done }: { code: string; done: () => void }) {
-  const [device, setDevice] = useState<{
-    name: string;
-    fingerprint: string;
-    status: string;
-    expires: string;
-  } | null>(null);
+function DeviceApproval({ done }: { done: () => void }) {
+  type Device = { name: string; fingerprint: string; status: string; expires: string; created: string; request_ip: string };
+  const [device, setDevice] = useState<Device | null>(null);
+  const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
-  const [matches, setMatches] = useState(false);
   const [expired, setExpired] = useState(false);
-  useEffect(() => {
-    if (!/^[A-F0-9]{4}-[A-F0-9]{4}$/.test(code)) {
-      setError("Open the approval link printed by one login.");
-      return;
+  const [now, setNow] = useState(Date.now);
+  const review = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setWorking(true);
+    setError("");
+    const normalized = code.trim().toUpperCase().replace(/^([A-F0-9]{4})-?([A-F0-9]{4})$/, "$1-$2");
+    try {
+      const result = await api<Device>("/device/request", "POST", { user_code: normalized });
+      setNow(Date.now());
+      setCode(normalized);
+      setDevice(result);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setWorking(false);
     }
-    let active = true;
-    api<{ name: string; fingerprint: string; status: string; expires: string }>(
-      `/device/request?code=${encodeURIComponent(code)}`,
-    )
-      .then((value) => {
-        if (active) setDevice(value);
-      })
-      .catch((e) => {
-        if (active) setError(e.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [code]);
+  };
   useEffect(() => {
     if (!device || device.status !== "pending") return;
     const timeout = setTimeout(
@@ -383,7 +357,8 @@ function DeviceApproval({ code, done }: { code: string; done: () => void }) {
       },
       Math.max(0, Date.parse(device.expires) - Date.now()),
     );
-    return () => clearTimeout(timeout);
+    const tick = setInterval(() => setNow(Date.now()), 15000);
+    return () => { clearTimeout(timeout); clearInterval(tick); };
   }, [device]);
   const decide = async (approve: boolean) => {
     setWorking(true);
@@ -425,21 +400,20 @@ function DeviceApproval({ code, done }: { code: string; done: () => void }) {
             {error}
           </div>
         )}
-        {!device && !error && (
-          <p role="status">
-            <Loader2 size={18} className="spin" /> Loading device request…
-          </p>
+        {!device && (
+          <form onSubmit={review}>
+            <label htmlFor="approval-code">Code from your terminal</label>
+            <input id="approval-code" className="device-code" autoComplete="off" spellCheck={false}
+              placeholder="ABCD-1234" pattern="[A-Fa-f0-9]{4}-?[A-Fa-f0-9]{4}" maxLength={9}
+              value={code} onChange={e => setCode(e.target.value)} required />
+            <p className="muted small">Use the code printed by the <code>one login</code> command you started.</p>
+            <div className="modal-actions"><Button disabled={working}>Review request</Button></div>
+          </form>
         )}
         {device && !decided && (
           <>
-            <p>
-              <strong>{device.name}</strong> is requesting access to your
-              personal cloud.
-            </p>
-            <span className="field-label">CONFIRMATION CODE</span>
-            <div className="device-code" aria-label="Confirmation code">
-              {code}
-            </div>
+            <p>Device name supplied by the requester · <strong><bdi>{device.name}</bdi></strong></p>
+            <p>Source IP <code>{device.request_ip || "unavailable"}</code> · Requested <time dateTime={device.created} title={new Date(device.created).toLocaleString()}>{Math.max(0, Math.floor((now - Date.parse(device.created)) / 60000))} min ago</time></p>
             {device.fingerprint && (
               <>
                 <span className="field-label">SSH KEY FINGERPRINT</span>
@@ -448,17 +422,8 @@ function DeviceApproval({ code, done }: { code: string; done: () => void }) {
             )}
             <p className="muted small">
               Approving grants this computer control of your fleet
-              {device.fingerprint ? " and SSH access to your machines" : ""}.
-              Your private key stays on that computer.
+              {device.fingerprint ? " and SSH access with sudo on every machine" : ""}.
             </p>
-            <label className="device-confirm">
-              <input
-                type="checkbox"
-                checked={matches}
-                onChange={(e) => setMatches(e.target.checked)}
-              />{" "}
-              I’m running one login and this code matches my terminal.
-            </label>
             <div className="modal-actions">
               <Button
                 kind="dark"
@@ -468,7 +433,7 @@ function DeviceApproval({ code, done }: { code: string; done: () => void }) {
                 Deny
               </Button>
               <Button
-                disabled={!matches || working || expired}
+                disabled={working || expired}
                 onClick={() => decide(true)}
               >
                 {working && <Loader2 size={15} className="spin" />}Approve
@@ -886,18 +851,15 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
               Use the setup credential printed in your terminal.
             </p>
           )}
-          <small className="auth-foot">
-            <ShieldCheck size={14} /> Your infrastructure stays under your
-            control.
-          </small>
+          <Link className="auth-foot" href="/docs/">
+            <BookOpen size={14} /> Setup and sign-in guides
+          </Link>
         </section>
       </main>
     );
   if (tab === "device")
     return (
       <DeviceApproval
-        key={params.get("code") || ""}
-        code={params.get("code") || ""}
         done={() => router.push("/machines/")}
       />
     );
@@ -1283,7 +1245,20 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                             ? "Try another name or status."
                             : host?.local_development
                               ? "Create a Firecracker VM with a persistent disk and a local app URL."
-                              : "Create your first machine. Your network, disk, and HTTPS are taken care of."}
+                              : host?.demo
+                                ? "Try creating a machine and opening its simulated app."
+                                : "Create your first machine with a private app URL."}
+                        {!vms.length && !connectionError && host && (
+                          <>
+                            {" "}
+                            <Link
+                              className="guide-link"
+                              href={host.demo ? "/docs/demo/create/" : "/docs/machines/"}
+                            >
+                              First machine guide
+                            </Link>
+                          </>
+                        )}
                       </p>
                     </div>
                     {vms.length > 0 && (
@@ -1602,7 +1577,7 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                 <div className="settings-form cli-onboarding">
                   <div>
                     <strong>Connect this computer</strong>
-                    <p className="muted small">Run this command and approve the code in your browser. One registers your public key and creates a local key if needed.</p>
+                    <p className="muted small">Run this command, then enter its code in your browser. One registers your public key and creates a local key if needed.</p>
                   </div>
                   <div className="code-copy">
                     <code>{`one login --endpoint ${typeof window !== "undefined" ? window.location.origin : "https://one.example.com"}`}</code>
@@ -1718,7 +1693,7 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                   </h2>
                 </div>
                 <p className="section-description">
-                  Tokens grant full fleet access for automation. Each value is shown once. Revoking a token blocks future requests immediately.
+                  Tokens manage machines and outbound credentials. Only the owner dashboard can issue tokens or approve SSH keys. Each value is shown once. Revoking a token blocks future requests immediately.
                 </p>
                 {newToken && (
                   <div className="token-reveal">
@@ -1790,6 +1765,31 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
                 </form>
               </SteelPanel>
               {host && <SharedCredentialsPanel guestGrants={!!host.credential_egress} onNotice={setNotice} />}
+              {session.password_configured && (
+                <SteelPanel className="fleet-panel" label="Account security">
+                  <div className="fleet-heading"><h2><ShieldCheck size={17} />Account security</h2></div>
+                  <p className="section-description">Both actions sign out all browsers and revoke CLI and API tokens. Manage SSH keys separately above.</p>
+                  <form className="settings-form account-form" onSubmit={e => {
+                    const button = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement;
+                    const change = button?.value !== "logout-all";
+                    const form = e.currentTarget;
+                    void runForm(e, async data => {
+                      await api(change ? "/password" : "/logout-all", "POST", {
+                        current_password: data.get("current_password"),
+                        ...(change ? { new_password: data.get("new_password") } : {}),
+                      });
+                      form.reset();
+                      setNewToken("");
+                      setSession(await api<Session>("/session"));
+                    });
+                  }}>
+                    <label>Current password<input type="password" name="current_password" autoComplete="current-password" required /></label>
+                    <label>New password<input type="password" name="new_password" autoComplete="new-password" minLength={12} /></label>
+                    <Button kind="dark" value="password" disabled={submitting}>Change password</Button>
+                    <Button kind="dark" value="logout-all" formNoValidate disabled={submitting}>Sign out everywhere</Button>
+                  </form>
+                </SteelPanel>
+              )}
               <SteelPanel className="installation">
                 <span className="field-label">
                   <Server size={15} />
@@ -1816,6 +1816,9 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
             </div>
           )}
           <footer className="content-footer">
+            <Link href="/docs/">
+              One documentation <ArrowUpRight size={12} />
+            </Link>
             <Link href="/design/">
               Design system <ArrowUpRight size={12} />
             </Link>

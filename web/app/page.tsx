@@ -11,7 +11,7 @@ export default function Home() {
     const hash = window.location.hash.slice(1);
     const code = new URLSearchParams(hash).get("device");
     if (code) {
-      router.replace("/device/?code=" + encodeURIComponent(code));
+      router.replace("/device/");
       return;
     }
     const view = ["machines", "network", "activity", "settings"].includes(hash)

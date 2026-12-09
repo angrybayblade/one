@@ -675,7 +675,7 @@ small {
   padding: 10px var(--one-gutter);
   border-top: 1px solid var(--rule);
 }
-.one-app :is(.token-form, .key-form) {
+.one-app :is(.token-form, .key-form, .account-form) {
   display: grid;
   align-items: end;
   gap: 8px;
@@ -686,6 +686,9 @@ small {
 }
 .one-app .key-form {
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+}
+.one-app .account-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto auto;
 }
 .one-app .key-form textarea {
   height: var(--one-control-height);
@@ -986,6 +989,9 @@ small {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
+  .one-app .account-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .one-app .key-form {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1227,9 +1233,11 @@ small {
   margin: 18px 0;
 }
 .one-app .device-code {
-  font: 600 28px var(--one-mono);
-  letter-spacing: 3px;
-  margin: 8px 0 24px;
+  display: block;
+  width: 100%;
+  font: 600 18px var(--one-mono);
+  letter-spacing: 2px;
+  margin-top: 6px;
 }
 .one-app .device-fingerprint {
   display: block;
@@ -1237,22 +1245,6 @@ small {
   font-size: 11px;
   margin-top: 8px;
 }
-.one-app .device-confirm {
-  display: flex;
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: 12px;
-  line-height: 1.6;
-  margin-top: 24px;
-}
-.one-app .device-confirm input {
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  flex-shrink: 0;
-}
-
 /* Console composition uses the showroom's centered content grid. */
 .one-app .topbar {
   min-height: 68px;
@@ -1712,4 +1704,9 @@ small {
   .one-app .route-controls > button {
     grid-column: 1 / -1;
   }
+}
+
+.one-app .guide-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

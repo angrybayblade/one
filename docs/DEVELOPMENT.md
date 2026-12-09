@@ -51,6 +51,12 @@ One generates a dedicated development SSH key on this Mac and registers its publ
 
 After the first successful start, `make dev` resumes this provider. Ctrl+C closes the preview. `make dev-firecracker-stop` shuts down the Linux host and retains its disks under `${XDG_DATA_HOME:-$HOME/.local/share}/one/dev-lima`. Run `ONE_DEV_PROVIDER=demo make dev` for a simulated session.
 
+## User-facing documentation
+
+The public guides at `/docs/` are built from `web/app/docs/`. Keep each onboarding step focused on one outcome. Define unfamiliar terms on first use, explain where example values come from, and label commands with the computer and shell that run them. Give a visible success check and a specific recovery action.
+
+Link to a reference topic at the point where the reader needs a decision or prerequisite. Document how to configure, verify and troubleshoot each supported option there, then link back to the relevant onboarding step. Keep install examples in the README and deployment guide usable before the console is available. Verify changes against the installer and provider drivers, and verify vendor dashboard instructions against their documentation.
+
 ## Design showroom
 
 One's approved design system is **v1.0.3**, shared by the main app and **http://127.0.0.1:7080/design/**. Silver is the default, with Mixed and Graphite selectable under **Settings → Appearance**. Appearance is saved in the browser. The approved system uses themed chrome, evenly lit brushed steel, 32 px controls, stronger typography, subtle row highlights, and component-attached textures with no cursor spotlight. The logo is shared with the SVG/ICO favicon and Apple touch icon.

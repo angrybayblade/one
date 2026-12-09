@@ -16,7 +16,20 @@ cat > /etc/one/provider-input.nft <<'NFT'
         iifname "mfbr0" ct status dnat tcp dport 7443 accept
         iifname "mfbr0" drop
 NFT
-cat > /etc/one/provider-chains.nft <<'NFT'
+# br_netfilter can pass bridged IPv4 through the inet forward hook. Limit
+# the peer exception to packets staying on mfbr0 within a connected prefix.
+bridge_peer_rules=$(ip -4 route show dev mfbr0 proto kernel scope link |
+    awk '$1 ~ /^[0-9.]+(\/[0-9]+)?$/ {
+        printf "        iifname \"mfbr0\" oifname \"mfbr0\" ip saddr %s ip daddr %s accept\n", $1, $1
+    }')
+cat > /etc/one/provider-chains.nft <<NFT
+    chain vm_forward {
+        type filter hook forward priority -5; policy accept;
+        iifname "mfbr0" ct direction reply ct state established,related accept
+$bridge_peer_rules
+        iifname "mfbr0" ip daddr @non_internet_v4 drop
+        iifname "mfbr0" meta nfproto ipv6 drop
+    }
     chain vm_egress_in {
         type nat hook prerouting priority dstnat; policy accept;
         iifname "mfbr0" ip daddr 192.0.2.1 tcp dport 443 redirect to :7443

@@ -45,19 +45,18 @@ func browserLogin(ctx context.Context, profile Profile, keyPath string, skipKey 
 		ExpiresIn       int    `json:"expires_in"`
 		Interval        int    `json:"interval"`
 	}
-	if err = a.Call(ctx, "POST", "/device/start?verification=path", map[string]string{"name": deviceName(), "public_key": identity.Public}, &request); err != nil {
+	if err = a.Call(ctx, "POST", "/device/start", map[string]string{"name": deviceName(), "public_key": identity.Public}, &request); err != nil {
 		return profile, err
 	}
-	pageURL := profile.Endpoint + "/device/?code=" + request.UserCode
-	legacyURL := profile.Endpoint + "/#device=" + request.UserCode
-	if !deviceUserCode.MatchString(request.UserCode) || (request.VerificationURI != pageURL && request.VerificationURI != legacyURL) || len(request.DeviceCode) != 64 || request.ExpiresIn < 1 || request.ExpiresIn > 600 {
+	pageURL := profile.Endpoint + "/device/"
+	if !deviceUserCode.MatchString(request.UserCode) || request.VerificationURI != pageURL || len(request.DeviceCode) != 64 || request.ExpiresIn < 1 || request.ExpiresIn > 600 {
 		return profile, errors.New("invalid device authorization response")
 	}
 	fmt.Fprintf(output, "Approve this computer in One:\n%s\n\nConfirmation code: %s\n", request.VerificationURI, request.UserCode)
 	if !skipKey {
 		fmt.Fprintf(output, "SSH key: %s\nPrivate key stays on this computer.\n", identity.fingerprint())
 	}
-	fmt.Fprintln(output, "Only approve if the code in your browser matches. Waiting for owner approval…")
+	fmt.Fprintln(output, "Enter this terminal’s code on the dashboard, then review the access request.")
 	if open != nil {
 		if err := open(request.VerificationURI); err != nil {
 			fmt.Fprintln(output, "Could not open a browser. Open the link above on a device signed into One.")

@@ -6,9 +6,9 @@ Use a disposable bare-metal Debian 13 or Ubuntu 24.04 host and a dedicated Cloud
 2. Build with `make release`. Supply a zone-scoped Cloudflare token and run `one up alpha --host ... --domain ...`. Approve the local public key when prompted. Confirm stage output, administrator setup, trusted dashboard HTTPS, and an interactive shell with `one ssh alpha`. Open `one open alpha` in a fresh browser, sign in, and confirm the guest serves its welcome page under the VM hostname before installing an app.
 3. Verify exactly two owned DNS records: dashboard and wildcard A records. Repeat installation; confirm no duplicates and no changes to unrelated DNS records or existing SSH access.
 4. Create `beta` with 2 vCPU, 2 GiB RAM, and 20 GiB disk. Compare each guest's hostname, CPU count, memory, and filesystem. Confirm distinct private IPs and SSH ports on the same public IPv4.
-5. Run an app on alpha at 8000. Switch the guest port to 8000 and keep its route private. Confirm an unauthenticated browser must log in, an authenticated browser reaches it, beta's app stays private, and WebSockets work. Set alpha public and verify anonymous access. Disable the route and verify access disappears. Unknown hostnames must not route or authorize certificate issuance.
-6. From each VM, test DNS and Internet egress. Verify host ports 2019, 7080, and 7081 cannot be reached from the guest or public Internet. Check host management access remains intact.
-7. Write a file, stop alpha, resize it to 2 vCPU/4 GiB/30 GiB, and start it. Confirm resources, expanded filesystem, file contents, and its original SSH endpoint. Disk shrink and live resize must fail clearly.
+5. Run an app on alpha at 8000. Switch the guest port to 8000 and keep its route private. Confirm an unauthenticated browser must log in, an authenticated browser reaches it, beta's app stays private, and WebSockets work. Set alpha public and verify anonymous access. With a stream open, set it private and verify the stream closes. Reopen a private WebSocket as owner and sign out. Verify it disconnects and opening the app again requires sign-in. Disable the route and verify access disappears. Unknown hostnames must not route or authorize certificate issuance.
+6. Run the [network and service checks](#network-and-service-checks) from the guest, host and workstation. Verify host ports 2019, 7080, and 7081 are inaccessible from the guest and public Internet.
+7. Write a file in alpha, run `one restart alpha`, then stop it, resize it to 2 vCPU/4 GiB/30 GiB, and start it. Confirm resources, expanded filesystem, file contents, and its original SSH endpoint. Disk shrink and live resize must fail clearly for the built-in providers.
 8. Stop the controller during an in-progress operation and restart it. Confirm the operation resumes without duplicate VMs or reused ports. Simulate a failed boot and verify retry through start and visible operation errors.
 9. Reboot the host. Confirm One, firewall, Caddy, and Incus services return; previously running VMs return; stopped VMs stay stopped; files, SSH endpoints, private login, and public routes persist.
 10. Verify Caddy's persistent certificate storage and renewal configuration. Use an ACME staging environment for repeated issuance testing; do not claim renewal was observed merely because issuance succeeded.
@@ -16,6 +16,22 @@ Use a disposable bare-metal Debian 13 or Ubuntu 24.04 host and a dedicated Cloud
 
 Also exercise a DNS conflict, invalid API token, interrupted install, untrusted SSH host, occupied HTTP ports, and delayed DNS propagation. Each must fail at a named stage without overwriting unrelated resources. Re-run after correcting the cause to verify recovery.
 
+
+## Network and service checks
+
+Run these checks while the two disposable VMs exist. Record the provider, host OS and results with the install. A timeout by itself can also mean the destination was down.
+
+| Where | Check | Expected result |
+| --- | --- | --- |
+| Guest shell opened with `one ssh alpha` | Run `curl -4fsS --noproxy '*' --max-time 5 -o /dev/null https://example.com/`. | Success verifies DNS, outbound IPv4 and TLS. |
+| Same guest | Run `curl -4sSI --noproxy '*' --max-time 5 -o /dev/null http://169.254.169.254/`. Repeat against a known listening HTTP endpoint on your own host LAN. Verify the LAN endpoint works from the host first. | Neither guest connection reaches the destination. With the default drop rules curl times out. Any HTTP response, including 401, indicates reachability. |
+| Incus guests only | Obtain beta’s private IPv4 from `one show beta`. Confirm its welcome page on guest port 18080 is up, then run `curl -4fsS --noproxy '*' --max-time 5 -o /dev/null http://BETA_PRIVATE_IP:18080/` inside alpha. Record `sysctl net.bridge.bridge-nf-call-iptables` on the host if available. | Alpha can reach beta on the managed bridge, including on hosts with bridge packet filtering enabled. |
+| Host | Run `sudo nft list table inet one` and inspect `non_internet_v4` and `vm_forward`. | The reserved IPv4 ranges and guest-interface forwarding rules are present for this runtime. |
+| Host | Run `curl -sS --noproxy '*' --max-time 3 -o /dev/null http://127.0.0.1:2019/config/`. | Connection refused while Caddy is active and serving the dashboard. |
+| Incus host only | After the first guest boots, run `sudo incus --force-local --project default profile get metal-fleet user.one.image`. | A 64-character lowercase hexadecimal image fingerprint. |
+| Workstation | Replace YOURDOMAIN with the installation suffix and run `curl -fsSI https://one.YOURDOMAIN/`. Then run `one ssh alpha -- whoami`. | The trusted HTTPS response includes `Strict-Transport-Security: max-age=31536000`. SSH through the published port prints `fleet`. |
+
+After the create, restart, stop, resize, start and delete checks, review `sudo journalctl -b -u one.service` for permission or device errors during those operations. For Firecracker and QEMU, also inspect the corresponding per-VM service journal. Verify the operations succeeded with the installed systemd restrictions in effect.
 
 ## Account SSH access
 
@@ -28,7 +44,7 @@ Also exercise a DNS conflict, invalid API token, interrupted install, untrusted 
 
 ## Single-owner CLI sign-in
 
-- Run `one login --endpoint ...` with `ONE_TOKEN` unset. Verify a browser opens, the code and fingerprint match the terminal, and approval requires signing in with the owner password. Repeat with `--no-browser` from a headless workstation.
+- Run `one login --endpoint ...` with `ONE_TOKEN` unset. Verify the browser opens a blank code field and requires the owner password. Enter the terminal code, check the source IP and request age, and compare the displayed fingerprint with the terminal before approving. Repeat with `--no-browser` from a headless workstation.
 - Deny a request and verify neither a local private key nor a usable CLI profile is created. Test an expired request, double polling, cross-origin approval, and a second API token attempting approval without a browser session.
 - Approve, verify the CLI can list/create machines, remove that device's key in Settings, and verify fresh CLI API calls are immediately unauthorized. Verify guest SSH revocation separately after its access sync finishes.
 

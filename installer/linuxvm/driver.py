@@ -213,6 +213,8 @@ def firewall(kind):
     }}
     chain vm_forward {{
         type filter hook forward priority -5; policy accept;
+        iifname "onetap*" oifname "{wan}" iifname . ip saddr @vm_sources ct direction reply ct state established,related accept
+        iifname "onetap*" ip daddr @non_internet_v4 drop
         iifname "onetap*" oifname "{wan}" iifname . ip saddr @vm_sources accept
         iifname "onetap*" drop
         oifname "onetap*" ct state established,related accept
@@ -504,6 +506,8 @@ def launch(kind, record, directory):
 
 
 def ssh(directory, record, command, **kwargs):
+    kwargs.setdefault("stdout", subprocess.DEVNULL)
+    kwargs.setdefault("stderr", subprocess.DEVNULL)
     return run("ssh", "-F", "/dev/null", "-i", directory / "management",
                "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
                "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+str(directory/"known_hosts"),
@@ -519,7 +523,7 @@ def boot(kind, directory, record):
         if state(kind, name) in ("stopped", "error"):
             raise ValueError("VM exited during boot; inspect journalctl -u " + unit(kind, name))
         try:
-            guest_time = ssh(directory, record, "date +%s", stderr=subprocess.DEVNULL, timeout=8)
+            ssh(directory, record, "true", timeout=8)
             break
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             time.sleep(1)
@@ -527,8 +531,11 @@ def boot(kind, directory, record):
         raise ValueError("timed out waiting for guest SSH on " + name)
     # The Noble arm64 cloud image lacks the PL031 RTC driver. Seed the guest
     # clock over pinned SSH so TLS works before NTP has a chance to synchronize.
-    if kind == "firecracker" and platform.machine() == "aarch64" and abs(time.time() - int(guest_time)) > 5:
-        ssh(directory, record, f"sudo -n date -s @{int(time.time())}", timeout=10)
+    if kind == "firecracker" and platform.machine() == "aarch64":
+        host_time = int(time.time())
+        sync_clock = (f'guest=$(date +%s) && if [ "$guest" -lt {host_time - 5} ] '
+                      f'|| [ "$guest" -gt {host_time + 5} ]; then sudo -n date -s @{host_time}; fi')
+        ssh(directory, record, sync_clock, timeout=10)
     helper = Path(__file__).with_name("egress-guest.py").read_bytes()
     ssh(directory, record, "sudo -n python3 - --wait-for-cloud-init", input=helper, timeout=600,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

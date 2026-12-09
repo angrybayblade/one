@@ -29,4 +29,6 @@ The first acceptance test uses one controller and two agents. Disconnect one age
 
 ## Deferred
 
+**Owner password recovery.** Plan a host-local command for an administrator with root SSH access to issue a short-lived, single-use password reset credential. Redemption should work from a new browser when the public password-check budget is full and revoke existing sessions after the owner sets a replacement password.
+
 Server ordering, OS provisioning, domain registration/delegation, custom egress policies, arbitrary TCP/UDP publishing, portless SSH gateways, backups/replication, custom app domains, teams/billing, and agent integrations.

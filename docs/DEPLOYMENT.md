@@ -13,33 +13,66 @@ One installs the controller and one VM runtime on a server you already operate. 
 
 To check a candidate host, run `uname -m`, `cat /etc/os-release`, `ls -l /dev/kvm`, and `ip -o -4 addr show scope global` over SSH. The release includes Linux amd64 and arm64 binaries. Firecracker and QEMU also require `/dev/net/tun`. Check the provider firewall before starting. Allow your host SSH port, TCP 80 and 443 for the gateway, and TCP 2201–2299 for guest SSH from the clients that need it.
 
+## Verify your SSH login
+
+Your workstation is the computer running the One CLI. The Linux host is the server that will run your VMs. Get its login and public IPv4 from your hosting provider. Replace `root@203.0.113.10` in the examples with that login. First connect interactively with SSH. Check the presented host-key fingerprint against the one from the provider’s console before accepting it. Then check that the installer can connect without a password prompt.
+
+```sh
+ssh -o BatchMode=yes -o StrictHostKeyChecking=yes root@203.0.113.10 'if [ "$(id -u)" = 0 ]; then id -u; else sudo -n id -u; fi'
+```
+
+The command should print `0`. SSH aliases and custom SSH ports can be configured in your workstation SSH config. If the alias cannot be resolved to one IPv4 locally, pass the host’s assigned address with `--public-ip`. On the host, TCP ports 80 and 443 must be free before a first install. Check with `ss -ltn '( sport = :80 or sport = :443 )'`.
+
+## Build the workstation CLI
+
+Install Git, Make, Go 1.26 or later, and Node.js 24 or later with npm on your Mac or Linux workstation. The release script also uses `tar` and `shasum`. On Debian and Ubuntu, the latter comes from `libdigest-sha-perl`. From the directory where you keep your projects, run the following. For an existing checkout, start at `make release` in its root directory.
+
+```sh
+git clone https://github.com/angrybayblade/one.git
+cd one
+make release
+export PATH="$HOME/.local/bin:$PATH"
+one version
+```
+
+You should see the CLI version. The `dist/` directory contains Linux release bundles for both supported architectures. Keep this terminal in the checkout for the remaining steps.
+
+## Authorize DNS changes in Cloudflare
+
+Cloudflare is One’s default DNS provider. Run `one providers dns` on your workstation to list the DNS adapters in your build and the credential variable each expects. On first install, `--dns NAME` selects the DNS adapter independently of the VM runtime. [DNS provider guide](DNS_PROVIDERS.md)
+
+1. **Choose a suffix.** If you own `example.com`, you can dedicate `vm.example.com` to the fleet. One creates a dashboard at `one.vm.example.com` and an app named `sandbox` at `sandbox.vm.example.com`.
+2. **Check the zone.** A zone is the domain whose DNS records Cloudflare manages. Open `example.com` in Cloudflare and check for **Active**. If it is new, add the registered domain, review existing web and mail records, and follow Cloudflare’s nameserver and DNSSEC instructions at your registrar. [Cloudflare domain setup](https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/)
+3. **Create a token.** Open **API Tokens** in your Cloudflare user settings and create a custom token. Give it **Zone → Zone → Read** to find the active zone and **Zone → DNS → Edit** to manage records. Limit zone resources to the specific parent zone. Copy the value to your password manager when it is displayed. [Create a Cloudflare API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)
+4. **Load the token on your workstation.** In Bash or zsh, run the single line below, paste the token at the hidden prompt and press Enter. The installer reads `CLOUDFLARE_API_TOKEN`. A Global API Key or a variable named `CLOUDFLARE_API_KEY` will not work.
+
+```sh
+printf 'Paste Cloudflare token, then press Enter: '; IFS= read -rs CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN; printf '\n'
+```
+
+Confirm the export without displaying the value. Run the install from this same terminal.
+
+```sh
+sh -c 'if [ -n "$CLOUDFLARE_API_TOKEN" ]; then echo "Token is set"; else echo "Token is missing"; fi'
+```
+
 ## Install and create the first machine
 
-Prepare an existing Debian 13 or Ubuntu 24.04 LTS server with KVM, systemd, APT access, one assigned public IPv4, and root SSH or passwordless sudo. Ubuntu needs its `universe` repository. Use an SSH destination whose host key you have already verified. SSH aliases are supported with an explicit `--public-ip` when their address cannot be resolved locally.
-
-Your domain must already be delegated to Cloudflare with an **active zone**. Supply a Cloudflare API token with **Zone Read** and **DNS Edit**, scoped to that zone, through `CLOUDFLARE_API_TOKEN`. One creates DNS-only A records that point clients directly to your host.
-
-From the repository root on your workstation, build both Linux release bundles and the native CLI.
+Replace the example host login and domain suffix in this command. `sandbox` is the name of your first VM. Run it from the repository root on your workstation.
 
 ```sh
-make release
+one up sandbox --host root@203.0.113.10 --domain vm.example.com
 ```
 
-Add `~/.local/bin` to your PATH if needed. With the token exported in your workstation environment, run the following command from the repository root. Replace the SSH destination and DNS suffix with your own.
-
-```sh
-one up dev \
-  --host root@YOUR_SERVER_IP \
-  --domain vm.example.com
-```
+One installs Incus by default. Incus is the software that boots KVM virtual machines and manages their disks and network bridge on your server. For Firecracker microVMs or direct QEMU/KVM guests, add `--provider firecracker` or `--provider qemu` on the first install and check for both `/dev/kvm` and `/dev/net/tun` on the host. One records the provider for the fleet. [Runtime details](VM_PROVIDERS.md)
 
 The command detects the server architecture, uploads the matching local release bundle over SSH, verifies its checksums, installs the selected runtime and Caddy, configures the guest network and firewall isolation, creates DNS records, starts persistent services, waits for trusted dashboard HTTPS, creates the VM, waits for guest cloud-init, and verifies its HTTPS endpoint. The first image download can take several minutes. The CLI asks permission once to register an existing public key or generate a dedicated key for this computer.
 
 The installer prints a setup credential that is valid for 24 hours. Use it to set the owner password, then use these endpoints.
 
 - Open the dashboard at `https://one.vm.example.com`.
-- Open the first VM’s app at `https://dev.vm.example.com`.
-- Connect with `one ssh dev` using the approved device key and stable guest SSH endpoint.
+- Open the first VM’s app at `https://sandbox.vm.example.com`.
+- Connect with `one ssh sandbox` using the approved device key and stable guest SSH endpoint.
 
 No per-VM DNS, certificate, bridge, NAT, or public-IP allocation is necessary. One creates the dashboard and wildcard records under the chosen suffix.
 
@@ -50,8 +83,8 @@ The workstation profile is saved under the OS user-config directory at `one/prof
 Use the saved profile for subsequent machines.
 
 ```sh
-one up sandbox --cpu 2 --memory 4GiB --disk 30GiB
-one ssh sandbox
+one up worker --cpu 2 --memory 4GiB --disk 30GiB
+one ssh worker
 ```
 
 One has a single owner account. Sign in to the dashboard with the owner password; no external identity provider is required. To enroll a second workstation, run the following command on it.
@@ -60,11 +93,15 @@ One has a single owner account. Sign in to the dashboard with the owner password
 one login --endpoint https://one.vm.example.com
 ```
 
-The CLI opens the owner approval page. Confirm that its code and SSH-key fingerprint match your terminal, then approve. No API token needs to be created or pasted. If needed, One generates a dedicated local key; the private key stays on your computer. Use `--no-browser` to print the approval link on a headless workstation, `--key PATH.pub` to choose a key, or `--skip-ssh-key` to defer SSH access. Requests expire after ten minutes and can be exchanged only once.
+The CLI opens the dashboard’s device approval page. Enter the code from the terminal where you started login. Review the source IP and request age, and compare the SSH fingerprint with your terminal before approving. The device name is chosen by the requester. Approval grants control of the fleet. Approving a key also grants SSH with sudo on your machines. When upgrading, install the matching CLI before enrolling another workstation. No API token needs to be created or pasted. If needed, One generates a dedicated local key; the private key stays on your computer. Use `--no-browser` to print the approval link on a headless workstation, `--key PATH.pub` to choose a key, or `--skip-ssh-key` to defer SSH access. Requests expire after ten minutes and can be exchanged only once.
 
-For explicit automation, `--token-env ONE_TOKEN` continues to support an existing API token; `--yes` approves key registration in that automation path. An already-set `ONE_TOKEN` also selects this compatibility path. It never bypasses owner approval for token-free browser login.
+For API-only automation, use `one login --endpoint https://one.vm.example.com --token-env ONE_TOKEN --skip-ssh-key`. Omit `--skip-ssh-key` when this workstation already has an approved key. To approve a new device, unset `ONE_TOKEN` and run `one login` with the dashboard endpoint. Enter the new terminal code on the dashboard to review that request.
 
 Approved account keys apply to all existing and future machines. Add or revoke them in Settings; running machines synchronize automatically, stopped machines update on next start through One. Access status and sync failures appear in Settings. Revocation is asynchronous and does not close existing SSH sessions. Machine creation in the dashboard only asks for name and resources. Connect with `one ssh NAME`.
+
+On the first `one ssh NAME` connection, OpenSSH may ask you to trust the guest’s host key. Verify the displayed fingerprint through a trusted guest console when available. OpenSSH records the accepted key in your workstation’s known-hosts file.
+
+**App hostnames and HTTPS.** Opening a private app requires a browser tab and an owner sign-in. Applications that make requests or open WebSockets must do so from their own origin. A route visibility or port change closes active gateway connections to that app. Signing out closes all active private-app connections. A publicly trusted certificate for an app can publish its hostname in Certificate Transparency logs even when its content requires sign-in. Choose VM names accordingly.
 
 ## Capacity and machine operations
 
@@ -87,6 +124,18 @@ Re-run the original `one up ... --host ... --domain ...` command to retry instal
 One stores desired state and operation history in `/var/lib/one/one.db`. Running operations are retried after controller restart, and previously running VMs are started after host reboot. Missing instances are marked missing rather than recreated with empty disks. Existing `user.metalfleet.managed=true` Incus VMs are imported with their SSH endpoints preserved and app visibility private. Do not manage the same host concurrently with the legacy local dashboard or external Incus mutations.
 
 Back up the outbound credential encryption key separately from the fleet database. The production default is `/etc/one/egress.key`. Restore the matching key before starting a restored controller. [Credential storage and recovery](EGRESS.md#credential-storage-and-recovery)
+
+### Apply security updates
+
+Build matching workstation and host bundles with `make release` and repeat the original `one up --host` installation with the same domain, host and VM name. Review the displayed workstation key before approving it. Reinstallation updates the controller, host firewall, systemd unit and Caddy configuration. The installer restarts Caddy. For subsequent manual Caddyfile changes, validate the file with `sudo caddy validate --config /etc/caddy/Caddyfile`, then use `sudo systemctl restart caddy`. The admin HTTP endpoint is disabled.
+
+In **Settings → Account security**, enter your current password to change it or choose **Sign out everywhere**. Either action revokes all browser and private-app sessions, API tokens, and pending device approvals. You can then sign in again and reapprove the CLI. SSH keys remain authorized until removed in Settings. Removing a key updates guest access asynchronously and leaves existing SSH connections open.
+
+Earlier versions did not record which device created independent tokens or enrolled additional keys. If a device was lost or revoked on an earlier release, review the SSH key list and remove unfamiliar entries, then use **Sign out everywhere** and reissue trusted automation tokens.
+
+### Pin the Incus guest image
+
+For a new Incus fleet, optionally export `ONE_INCUS_IMAGE_FINGERPRINT` on the workstation before installation. Supply the full 64-character lowercase SHA-256 fingerprint of a Debian trixie **cloud VM** image for your host architecture that you have independently approved. The installer asks the image remote for that fingerprint and stores it on the managed profile. Without this setting, the first VM creation resolves the upstream Debian alias once and pins its fingerprint for future VMs. To inspect the pin on the host, run `sudo incus profile get metal-fleet user.one.image`. Existing VMs keep their disks. Pinned base images require deliberate maintenance to receive new image builds.
 
 If administrator setup expires before completion, run the following over your existing server SSH access to issue a new setup credential.
 

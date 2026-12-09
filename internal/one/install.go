@@ -24,7 +24,10 @@ import (
 	"metalfleet/installer"
 )
 
-type InstallOptions struct{ Host, Domain, PublicIP, Bundle, Provider string }
+type InstallOptions struct {
+	Host, Domain, PublicIP, Bundle, Provider, DNSProvider, KeyPath string
+	Yes, SkipKey                                                   bool
+}
 
 var sshTarget = regexp.MustCompile(`^([a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 
@@ -54,7 +57,7 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	if !sshTarget.MatchString(o.Host) || !ValidDomain(o.Domain) {
 		return p, errors.New("invalid SSH destination or domain")
 	}
-	c := Config{Provider: o.Provider, DNSFile: "/etc/one/cloudflare.token", Domain: o.Domain, Listen: "127.0.0.1:7080", DataDir: "/var/lib/one", Assets: "/opt/one/current/web", Reserve: Resources{CPU: 1, Memory: 2048, Disk: 10}}
+	c := Config{Provider: o.Provider, DNSProvider: o.DNSProvider, Domain: o.Domain, Listen: "127.0.0.1:7080", DataDir: "/var/lib/one", Assets: "/opt/one/current/web", Reserve: Resources{CPU: 1, Memory: 2048, Disk: 10}}
 	def, err := c.selectProvider()
 	if err != nil {
 		return p, err
@@ -62,9 +65,19 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	if def.Prepare == nil {
 		return p, fmt.Errorf("provider %q supports local preview only", c.Provider)
 	}
-	token := os.Getenv("CLOUDFLARE_API_TOKEN")
-	if token == "" {
-		return p, errors.New("set CLOUDFLARE_API_TOKEN to a token with Zone Read and DNS Edit for the domain")
+	dns, err := c.dnsDefinition()
+	if err != nil {
+		return p, err
+	}
+	c.DNSProvider = c.dnsProviderName()
+	credentialName := c.DNSProvider + ".token"
+	c.DNSFile = "/etc/one/" + credentialName
+	credential := []byte(os.Getenv(dns.credentialEnv))
+	if len(credential) == 0 {
+		return p, fmt.Errorf("set %s for the %s DNS provider", dns.credentialEnv, c.DNSProvider)
+	}
+	if _, err := dns.open(credential); err != nil {
+		return p, err
 	}
 	fmt.Fprintln(log, "Checking host and release bundle…")
 	raw, e := remote(ctx, o.Host, "uname -sm", nil, log)
@@ -135,7 +148,15 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	if e != nil {
 		return p, e
 	}
-	files := map[string][]byte{"prepare.sh": def.Prepare, "provider-firewall.sh": def.Firewall, "install.sh": installer.Install, "setup-firewall.sh": installer.SetupFirewall, "config.json": config, "cloudflare.token": []byte(token)}
+	files := map[string][]byte{"prepare.sh": def.Prepare, "provider-firewall.sh": def.Firewall, "install.sh": installer.Install, "setup-firewall.sh": installer.SetupFirewall, "config.json": config, "dns/" + credentialName: credential}
+	if c.Provider == "incus" {
+		if pin := os.Getenv("ONE_INCUS_IMAGE_FINGERPRINT"); pin != "" {
+			if !validImageFingerprint(pin) {
+				return p, errors.New("ONE_INCUS_IMAGE_FINGERPRINT must be a 64-character lowercase SHA-256 fingerprint")
+			}
+			files["incus-image.sha256"] = []byte(pin + "\n")
+		}
+	}
 	if def.Package != nil {
 		assets, err := def.Package.files(c.Provider, arch, def)
 		if err != nil {
@@ -175,6 +196,14 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	})
 	if e != nil {
 		return p, e
+	}
+	if !o.SkipKey {
+		identity, err := installIdentity(c.Dashboard(), o.KeyPath, o.Yes, os.Stdin, log)
+		if err != nil {
+			return p, err
+		}
+		files["install-key.pub"] = []byte(identity.Public)
+		p.Identity = identity.Path
 	}
 	var sums strings.Builder
 	for name, b := range files {
@@ -216,7 +245,7 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	if e = json.Unmarshal(raw, &result); e != nil {
 		return p, errors.New("invalid installer bootstrap response")
 	}
-	p = Profile{Endpoint: result.Endpoint, Token: result.Token, Host: o.Host, Domain: o.Domain, DNS: "cloudflare"}
+	p = Profile{Identity: p.Identity, Endpoint: result.Endpoint, Token: result.Token, Host: o.Host, Domain: o.Domain, DNS: c.DNSProvider}
 	if e = saveProfile(p); e != nil {
 		return p, e
 	}
@@ -245,7 +274,7 @@ func dnsSyncCLI(ctx context.Context, args []string) error {
 	var configPath, tokenPath string
 	for i := 0; i < len(args); i++ {
 		if i+1 >= len(args) {
-			return errors.New("dns-sync expects --config and --token-file")
+			return errors.New("dns-sync expects --config PATH [--token-file PATH]")
 		}
 		switch args[i] {
 		case "--config":
@@ -261,15 +290,16 @@ func dnsSyncCLI(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	b, e := os.ReadFile(tokenPath)
-	if e != nil {
-		return e
+	if tokenPath != "" {
+		c.DNSFile = tokenPath
 	}
-	return (Cloudflare{Token: strings.TrimSpace(string(b))}).Ensure(ctx, c.Domain, c.PublicIP)
+	return c.syncDNS(ctx)
 }
 
 func checkInstallCLI(args []string) error {
-	requireProvider := len(args) == 5 && args[4] == "--require-provider"
+	// Older workstation installers only supplied the VM provider.
+	requireBoth := len(args) == 5 && args[4] == "--require-providers"
+	requireProvider := requireBoth || (len(args) == 5 && args[4] == "--require-provider")
 	if (len(args) != 4 && !requireProvider) || args[0] != "--candidate" || args[2] != "--existing" {
 		return errors.New("check-install requires --candidate and --existing")
 	}
@@ -279,6 +309,12 @@ func checkInstallCLI(args []string) error {
 	}
 	if requireProvider && candidate.Provider == "" {
 		return errors.New("candidate configuration is missing the VM provider")
+	}
+	if requireBoth && candidate.DNSProvider == "" {
+		return errors.New("candidate configuration is missing the DNS provider")
+	}
+	if _, err := candidate.dnsDefinition(); err != nil {
+		return err
 	}
 	def, err := candidate.selectProvider()
 	if err != nil {

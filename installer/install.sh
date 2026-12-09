@@ -23,12 +23,14 @@ if [ -d providers ]; then
     export ONE_PROVIDER_DIR="$PWD/providers"
     chmod 0755 providers/*/driver
 fi
-./one check-install --candidate config.json --existing /etc/one/config.json --require-provider
+./one check-install --candidate config.json --existing /etc/one/config.json --require-providers || fail 'Host preflight failed. Check the error above and use matching CLI and server bundles from make release.'
 mkdir -p /etc/one
 chmod 700 /etc/one
 export DEBIAN_FRONTEND=noninteractive
 stage provider
-sh ./prepare.sh
+set --
+if [ -f incus-image.sha256 ]; then set -- "$(cat incus-image.sha256)"; fi
+sh ./prepare.sh "$@"
 touch /etc/one/installer-owned
 stage packages
 apt-get update </dev/null
@@ -51,9 +53,9 @@ fi
 # The release ID includes the binary; source builds inject the dashboard hash.
 ln -sfn "$release_dir" /opt/one/current
 install -m 0600 config.json /etc/one/config.json
-install -m 0600 cloudflare.token /etc/one/cloudflare.token
+install -m 0600 dns/*.token /etc/one/
 stage dns
-/opt/one/current/one dns-sync --config /etc/one/config.json --token-file /etc/one/cloudflare.token
+/opt/one/current/one dns-sync --config /etc/one/config.json
 stage firewall
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
     ufw allow 80/tcp comment "One HTTP"
@@ -76,11 +78,19 @@ ExecStart=/opt/one/current/one serve --config /etc/one/config.json
 Restart=on-failure
 RestartSec=3
 UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictRealtime=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
 cat > /etc/caddy/Caddyfile <<'CADDY'
 {
+    admin off
     on_demand_tls {
         ask http://127.0.0.1:7081/
     }
@@ -97,7 +107,9 @@ CADDY
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 stage bootstrap
 systemctl stop one.service 2>/dev/null || true
-/opt/one/current/one bootstrap --config /etc/one/config.json > bootstrap.json
+set --
+if [ -f install-key.pub ]; then set -- --key "$PWD/install-key.pub"; fi
+/opt/one/current/one bootstrap --config /etc/one/config.json "$@" > bootstrap.json
 chmod 600 bootstrap.json
 stage services
 systemctl daemon-reload

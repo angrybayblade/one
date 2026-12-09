@@ -9,7 +9,7 @@ Browser / one CLI
         ├─ Next.js static export (dashboard hostname only)
         ├─ SQLite: VMs, desired state, operations, credentials, SSH keys
         ├─ VM provider → Incus, Firecracker, QEMU/KVM, executable plugin, or demo
-        ├─ Cloudflare API → dashboard + wildcard A records
+        ├─ DNS provider → dashboard + wildcard A records
         └─ per-VM HTTP port (authenticated unless explicitly public)
 
 OpenSSH client → server IPv4:2201–2299 → Incus NAT proxy → guest:22
@@ -24,7 +24,11 @@ Controller code and the guest runtime adapter are independent behind a lifecycle
 
 The Next.js app is statically exported and served by Go. Fonts are bundled locally. Browser code never receives Cloudflare credentials, Incus access, or the installation CLI token. App gateways and dashboard share the controller process but dispatch by exact hostname before API routing. Caddy's on-demand TLS permission endpoint listens separately on 127.0.0.1:7081 and authorizes only registered hostnames. Unknown names cannot trigger certificate issuance.
 
-Production cookies use the `__Host-` prefix, Secure, HttpOnly, SameSite=Lax, and no Domain attribute. Guest apps cannot receive or set the dashboard's management cookie. Private-app tickets expire after one minute. Each ticket and app session is bound to the exact hostname and immutable VM ID. Reusing a machine name requires a fresh app login. Logout invalidates the browser session and all app sessions. CLI tokens are revocable and expire after one year. Passwords are bcrypt-hashed; tokens and sessions are stored as SHA-256 hashes. Browser mutations require an exact Origin match; bearer-token clients use explicit authorization instead.
+Production gateway cookies use the `__Host-` prefix, Secure, HttpOnly and SameSite=Lax. The app gateway removes reserved cookies on requests to guests and filters reserved Set-Cookie headers on their responses. The dashboard sends a one-year HSTS policy over HTTPS. Use the HTTPS dashboard URL for the first visit as well.
+
+Opening a private app sets a random cookie scoped to that app host. The dashboard confirms the owner session and sends a one-minute, single-use ticket directly to the gateway callback in a POST. Redemption requires the original browser cookie, the dashboard Origin, the exact hostname and the current VM ID. The ticket stays out of guest URLs. The resulting app session lasts up to 24 hours. Local HTTP previews use Secure, SameSite=None app cookies for the exchange between the loopback dashboard and the guest’s localhost name.
+
+Private apps accept cross-origin GET and HEAD navigations to a browser tab. Other browser requests must originate from the app, and WebSocket upgrades require its exact Origin. Changing a route’s visibility or port closes its active proxy connections. Owner logout invalidates all private-app tickets and sessions, closes active private streams and signs the current browser out of the dashboard. This does not terminate direct guest SSH connections. Device tokens expire after one year. One hashes passwords with bcrypt and stores digests of browser sessions and API tokens.
 
 One owns a separate nftables table. Guests can reach host-provided DNS but cannot access host management listeners, including Caddy's administrative API. The bridge provides IPv4 NAT. Incus permits VM-to-VM private traffic for this single-owner POC; outbound credential grants apply to all API paths on each granted HTTPS hostname. General Internet egress remains available. See [outbound credentials](EGRESS.md). Existing provider firewalls and arbitrary host deny rules are not replaced.
 
@@ -40,7 +44,7 @@ One currently trusts a single fleet owner. Shared credential names are fleet-wid
 
 ## API
 
-All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error":"actionable message"}` with a non-2xx status. Authenticated routes accept `Authorization: Bearer TOKEN` or a dashboard browser session. Browser cookies are not a CLI credential. The single owner password authorizes dashboard sessions and browser approval of CLI devices; CLI credentials are derived sessions, not a separate identity provider.
+All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error":"actionable message"}` with a non-2xx status. Fleet operations accept `Authorization: Bearer TOKEN` or a dashboard browser session. Browser cookies are not a CLI credential. The single owner password authorizes dashboard sessions and browser approval of CLI devices; CLI credentials are derived sessions, not a separate identity provider.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -48,8 +52,10 @@ All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error"
 | POST | `/setup` | `{token,password}`; one-time administrator setup |
 | POST | `/login` | `{password}`; issue browser session |
 | POST | `/logout` | Revoke current browser and app sessions |
+| POST | `/password` | Owner session and `{current_password,new_password}`. Change password and revoke all issued sessions, tokens and pending device approvals |
+| POST | `/logout-all` | Owner session and `{current_password}`. Revoke the same credentials while keeping the current password |
 | POST | `/device/start` | Unauthenticated CLI enrollment; return polling secret and owner approval link |
-| GET | `/device/request?code=...` | Owner-session-only review of device name and fingerprint |
+| POST | `/device/request` | Owner enters `user_code` to review request IP, age, device name and optional key fingerprint |
 | POST | `/device/approve` | Owner-session-only approve/deny decision |
 | POST | `/device/poll` | Poll using secret; exchange an approved request for one CLI credential |
 | GET | `/authorize?host=VM_HOST` | Owner login handoff to a registered private app |
@@ -65,10 +71,10 @@ All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error"
 | POST | `/vms/NAME/egress/sync` | Reapply the current public enrollment to the guest |
 | GET | `/operations` | Persistent operation history |
 | GET | `/operations/ID` | Status and failure detail |
-| GET / POST | `/keys` | List / save SSH public keys |
-| DELETE | `/keys/ID` | Revoke account key; synchronize existing guests |
-| GET / POST | `/tokens` | List metadata / mint token, plaintext shown once |
-| DELETE | `/tokens/ID` | Revoke API token |
+| GET / POST | `/keys` | List approved SSH keys. Saving a key requires an owner browser session |
+| DELETE | `/keys/ID` | Owner browser session. Revoke the account key and its bound credentials, then synchronize guests |
+| GET / POST | `/tokens` | List metadata. Minting requires an owner browser session and shows the plaintext once |
+| DELETE | `/tokens/ID` | Owner browser session. Revoke API token |
 
 Create body:
 
@@ -79,7 +85,7 @@ Create body:
 }
 ```
 
-Creation does not require a public key. Account keys authorize all managed VMs. The legacy optional `public_key` field registers an account key for compatibility with older CLIs; it is no longer VM-specific. Resize accepts `{"resources":{...}}` with all resource values. Share accepts `{"http_port":8000,"visibility":"private"}`; visibility is private, public, or disabled. Start/stop/restart/delete accept `{}`.
+Creation does not require a public key. Account keys authorize all managed VMs. Older CLIs can supply an already approved account key through the optional `public_key` field. Enrolling a new key requires owner approval. Resize accepts `{"resources":{...}}` with all resource values. Share accepts `{"http_port":8000,"visibility":"private"}`; visibility is private, public, or disabled. Start/stop/restart/delete accept `{}`.
 
 Mutations return HTTP 202 and an operation:
 
@@ -91,19 +97,19 @@ Poll `/operations/ID` until status is `succeeded` or `failed`. Failed operations
 
 VM records include desired and observed states, allocated resources, private IP, stable SSH port/command, HTTP port, visibility, HTTPS URL, creation time, and last runtime error. Metrics in this POC report allocations and available host capacity, not guest CPU utilization or application health.
 
-No database service, cloud control plane, managed identity service, or DNS-provider module in Caddy is required. Cloudflare DNS uses the API; Caddy certificates use HTTP/TLS ACME validation. Domain delegation remains an external prerequisite.
+After domain delegation, the controller publishes the dashboard and wildcard A records through the configured DNS adapter. Cloudflare is the default. Caddy issues certificates using HTTP/TLS ACME validation. [DNS provider contract](DNS_PROVIDERS.md)
 
 
 ## Local development
 
 `make dev` builds the Go CLI once and runs the demo backend at `127.0.0.1:7080` with `--dev-ui http://127.0.0.1:3001`. Next.js runs in development mode on the internal loopback port. Go handles `/api/v1/*` itself and proxies UI assets, page requests, and HMR websocket upgrades to Next.js. This keeps browser cookies, requests, and origin checks on the same public origin; no CORS relaxation or API-origin rewriting is needed.
 
-The dev frontend flag is deliberately excluded from saved configuration and accepted only for the loopback demo backend. Only its frontend responses get the development CSP needed by Next.js tooling. Production and API responses retain their existing policy. Static asset validation is skipped for this explicit dev mode, so a previous Next.js build is not required. The default installed-server behavior remains static export hosting.
+The dev frontend flag is deliberately excluded from saved configuration and accepted only for the loopback demo backend. Only its frontend responses get the development CSP needed by Next.js tooling. Production pages allow inline scripts by SHA-256 hash of the scripts in the installed page. API routes use a script policy restricted to the same origin. Static asset validation is skipped for this explicit dev mode, so a previous Next.js build is not required. The default installed-server behavior remains static export hosting.
 
 
 ## Managed SSH access
 
-`one login` defaults to an owner-approved browser device flow; it detects a local key and displays its SHA256 fingerprint and a matching confirmation code. The owner signs in with the existing password and explicitly approves the device. `one up` reuses the saved profile and approved identity; the installation/explicit-token path asks for registration permission in the terminal. If none is present, the CLI offers to generate `~/.ssh/one_ed25519` locally. Private keys never leave the workstation. `--yes` explicitly approves registration in the existing-token automation path and cannot approve an unauthenticated device request; `--skip-ssh-key` leaves access unconfigured. The CLI profile retains only the local identity path alongside its API token; `one ssh NAME` uses that identity when available.
+During `one up --host`, the installer displays the workstation key’s SHA256 fingerprint and asks permission to register it over privileged host SSH. If needed, the CLI generates `~/.ssh/one_ed25519` locally. The install token is bound to the approved key. Use `--yes` to approve the installation prompt in automation or `--skip-ssh-key` for API-only access. On subsequent workstations, `one login` opens the owner’s browser to enter the code printed by the CLI and review the key. An existing API token can use a previously approved key. The CLI saves the local identity path for `one ssh NAME`. Private keys stay on the workstation.
 
 Key registration is idempotent. All account keys, not just the first one, authorize the `fleet` account on every VM. The durable key list defines a revision; the worker synchronizes changed revisions after lifecycle operations and on its periodic reconciliation pass. Failures are retained as `access_error` and retried, with `access_status` exposed to the dashboard. Key mutations wake the worker. Stopped VMs remain pending until started through One. Sync is asynchronous and can wait behind an active lifecycle operation; do not treat key deletion as an instantaneous network cutoff. Existing SSH sessions are not terminated.
 
@@ -116,10 +122,20 @@ Machines can be created before any device is registered, but SSH is unavailable 
 
 The owner password is the only interactive login identity. Browser sessions, CLI device credentials, and advanced automation tokens all authorize that same owner. There are no team roles, external OAuth providers, or invitations in this model. Private guest applications reuse the owner's login through the existing host-bound ticket flow.
 
-Token-free CLI login follows a device-approval pattern. The CLI sends its public key and device name to `/device/start`; One returns a 256-bit polling secret and a separate human confirmation code, expiring after ten minutes. The database stores only the hashes of those codes. The browser approval link carries the confirmation code, never the polling secret. The owner must confirm the code and approve through a valid browser session. An API bearer token alone cannot approve another device.
+The CLI sends a device name and optional SSH public key to `/device/start`. One returns a 256-bit polling secret, a human-readable confirmation code and the dashboard’s fixed `/device/` URL. The codes expire after ten minutes and the database stores their hashes. The owner enters the code printed in their own terminal. The review shows the self-reported device name, source IP, request age, optional key fingerprint and access being granted. This step reduces approval-link phishing. Someone who persuades the owner to enter a supplied code can still obtain approval.
 
-Only `/device/start` and `/device/poll` allow non-browser POST requests with no Origin or Fetch Metadata header; cross-origin browser requests remain rejected. Enrollment is rate limited and expired requests are pruned. Approval metadata is owner-only and includes the public-key fingerprint. Denial grants neither an account key nor a CLI credential. The CLI persists a newly generated private key only after approval.
+The approved CLI receives fleet management access. Approving a key also authorizes SSH as `fleet` with sudo on every managed machine. Creating tokens, enrolling keys and approving devices require an owner browser session. Only the CLI start and poll routes accept anonymous POST requests without browser origin headers. One rate limits enrollment and prunes expired requests. The CLI persists a newly generated private key only after approval.
 
 Polling exchanges an approved request for a credential in one SQLite transaction that consumes the request. Replays and expired requests fail. CLI profiles are written with an atomic replacement and mode 0600. Device credentials are bound to their approved key ID; removing a key removes its associated credentials and immediately rejects future API requests even while guest SSH key synchronization is still pending. Revoking an advanced automation token remains supported separately. Browser logout ends its browser/app sessions; it does not sign other approved devices out.
 
 This is a small first-party approval protocol, not a claim of general OAuth/OIDC provider compliance. Local tests cover the real CLI subprocess and browser approval together. The broader core parity backlog (browser terminal, seamless SSH hostname routing, file-transfer ergonomics) remains open; passing auth contracts does not assert complete exe.dev parity.
+
+### Guest forwarding
+
+Built-in runtimes drop guest-initiated IPv4 forwarding to private, link-local (including the standard metadata endpoint), carrier-grade NAT and reserved networks. The policy permits established replies to inbound connections and preserves the managed guest services. It applies to routed traffic at the host. Same-bridge layer-2 isolation and provider services using public IPv4 addresses require separate controls.
+
+### Login throttling
+
+The controller keeps at most 10,000 per-source, per-route buckets. Password checks share a fleet-wide budget of 30 per minute, with one extra public slot every 10 seconds for throttled traffic. HTTP 429 responses from password verification include `Retry-After`. Recognized browsers share a separate owner retry slot every 10 seconds. A host-only marker lasts 30 days and reserves a password check. Signing in still requires the correct password.
+
+Changing the password or signing out everywhere revokes all existing markers and sessions. In the same transaction, One creates a fresh marker for the browser that just proved the current password. That browser can use the owner slot immediately. A new browser or one with cleared or expired cookies can still have to retry under sustained load.

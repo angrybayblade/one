@@ -159,12 +159,17 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   await page.goBack();
   await expect(page.getByRole("heading", { name: "dev-box.", level: 1, exact: true })).toBeVisible();
   // Follow the same cross-origin owner handoff as an installed private app.
+  const callback = page.context().waitForEvent("request", req => new URL(req.url()).pathname === "/_one/callback");
   const previewOpened = page.waitForEvent("popup");
   await page.getByRole("link", { name: "Open app for dev-box" }).click();
   const preview = await previewOpened;
   await expect(preview).toHaveURL("http://dev-box.localhost:17080/");
   await expect(preview.getByRole("heading", { name: "dev-box" })).toBeVisible();
   await expect(preview.getByText(/private app access on guest port 3000/)).toBeVisible();
+  const exchange = await callback;
+  expect(exchange.method()).toBe("POST");
+  expect(new URL(exchange.url()).search).toBe("");
+  expect(await exchange.headerValue("origin")).toBe("http://127.0.0.1:17080");
   const appURL = preview.url();
   await preview.close();
   const freshBrowser = await page.context().browser()!.newContext();
@@ -344,12 +349,9 @@ test("owner can create, resize, publish, manage credentials and delete machines"
     cliLog += chunk.toString();
   });
   try {
-    await expect
-      .poll(() => cliLog)
-      .toMatch(/http:\/\/127\.0\.0\.1:17080\/device\/\?code=[A-F0-9]{4}-[A-F0-9]{4}/);
-    const approvalURL = cliLog.match(
-      /http:\/\/127\.0\.0\.1:17080\/device\/\?code=[A-F0-9]{4}-[A-F0-9]{4}/,
-    )![0];
+    await expect.poll(() => cliLog).toMatch(/Confirmation code: [A-F0-9]{4}-[A-F0-9]{4}/);
+    const approvalURL = cliLog.match(/http:\/\/127\.0\.0\.1:17080\/device\/\n/)![0].trim();
+    const terminalCode = cliLog.match(/Confirmation code: ([A-F0-9]{4}-[A-F0-9]{4})/)![1];
     await page.context().clearCookies();
     await page.goto(approvalURL);
     await expect(
@@ -362,17 +364,13 @@ test("owner can create, resize, publish, manage credentials and delete machines"
     await expect(
       page.getByRole("heading", { name: "Connect your computer." }),
     ).toBeVisible();
-    await expect(page.getByLabel("Confirmation code")).toHaveText(
-      approvalURL.split("=")[1],
-    );
-    await expect(
-      page.getByRole("button", { name: "Approve computer", exact: true }),
-    ).toBeDisabled();
-    await page
-      .getByRole("checkbox", {
-        name: "I’m running one login and this code matches my terminal.",
-      })
-      .check();
+    await page.goto(approvalURL + "?code=" + terminalCode);
+    const codeField = page.getByLabel("Code from your terminal");
+    await expect(codeField).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Approve computer" })).toHaveCount(0);
+    await codeField.fill(terminalCode);
+    await page.getByRole("button", { name: "Review request" }).click();
+    await expect(page.getByText("127.0.0.1", { exact: true })).toBeVisible();
     await page.screenshot({ path: resolve("../dist/one-device-approval.png") });
     await page
       .getByRole("button", { name: "Approve computer", exact: true })
@@ -460,6 +458,19 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   await expect(
     page.getByRole("heading", { name: "Good to have you back." }),
   ).toBeVisible();
+  await page.getByLabel("Password", { exact: true }).fill("one-browser-test-password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByLabel("Current password", { exact: true }).fill("one-browser-test-password");
+  await page.getByLabel("New password", { exact: true }).fill("one-browser-new-password");
+  await page.getByRole("button", { name: "Change password", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Good to have you back." })).toBeVisible();
+  await page.getByLabel("Password", { exact: true }).fill("one-browser-new-password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByLabel("Current password", { exact: true }).fill("one-browser-new-password");
+  await page.getByRole("button", { name: "Sign out everywhere", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Good to have you back." })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -821,6 +832,62 @@ test("showroom sections support mobile navigation, deep links and legacy bookmar
   await page.goto("/#settings");
   await expect(page).toHaveURL(/\/settings\/$/);
   await page.goto("/#device=ABCD-1234");
-  await expect(page).toHaveURL(/\/device\/\?code=ABCD-1234$/);
+  await expect(page).toHaveURL(/\/device\/$/);
   expect((await page.goto("/unknown-console-route/"))?.status()).toBe(404);
+});
+
+test("signed-out readers can follow an onboarding guide and resume a step on mobile", async ({ page, request }) => {
+  const direct = await request.get("/docs/firecracker/profile/");
+  expect(direct.ok()).toBe(true);
+  expect(await direct.text()).toContain("Select your local fleet");
+
+  await page.goto("/machines/");
+  await page.getByRole("link", { name: "Setup and sign-in guides" }).click();
+  await expect(page.getByRole("heading", { name: "Get started." })).toBeVisible();
+  await page.getByRole("link", { name: /Run Firecracker on a Mac/ }).click();
+  await page.getByRole("link", { name: "Go straight to selecting your fleet." }).click();
+  await expect(page).toHaveURL(/\/docs\/firecracker\/profile\/$/);
+  await page.reload();
+  const index = page.getByRole("navigation", { name: "In this guide" });
+  const currentStep = index.getByRole("link").and(index.locator('[aria-current="step"]'));
+  await expect(currentStep).toContainText("Select your local fleet");
+  await expect(page.locator("pre")).toContainText('export ONE_PROFILE="$PWD/.one/firecracker/profile.json"');
+  await page.getByText("Troubleshooting", { exact: true }).click();
+  await expect(page.getByText("If the CLI asks you to log in", { exact: false })).toBeVisible();
+
+  await page.setViewportSize({ width: 375, height: 780 });
+  const toggle = index.locator("summary");
+  await expect(toggle).toHaveText(/Step 2 of 4/);
+  await expect(currentStep).toHaveCount(0);
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(currentStep).toContainText("Select your local fleet");
+  await index.getByRole("link", { name: /Create a guest and connect/ }).click();
+  await expect(page.getByRole("heading", { name: "Create a guest and connect" })).toBeVisible();
+  await expect(toggle).toHaveText(/Step 3 of 4/);
+  await expect(currentStep).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/docs\/firecracker\/profile\/$/);
+});
+
+test("deployment examples link to the DNS, runtime and network instructions they depend on", async ({ page }) => {
+  await page.goto("/docs/self-host/install/");
+  const article = page.getByRole("region", { name: "Install and create the first VM" });
+  await expect(article.locator("pre")).toHaveCount(1);
+  await article.getByRole("link", { name: "loaded the DNS token" }).click();
+  await page.getByRole("link", { name: "Create the scoped token" }).click();
+  await expect(page).toHaveURL(/\/docs\/cloudflare\/token\/$/);
+  await expect(page.locator("main pre")).toContainText("read -rs CLOUDFLARE_API_TOKEN");
+  await page.getByRole("link", { name: "Return to DNS setup", exact: true }).click();
+  await expect(page).toHaveURL(/\/docs\/self-host\/dns\/$/);
+  await page.getByRole("navigation", { name: "Guide steps" }).getByRole("link", { name: "Install and create the first VM" }).click();
+  await article.getByRole("link", { name: "VM runtime choices" }).click();
+  await page.getByRole("navigation", { name: "In this guide" }).getByRole("link", { name: /QEMU with KVM/ }).click();
+  await expect(page.getByRole("heading", { name: "QEMU with KVM" })).toBeVisible();
+  await page.getByRole("navigation", { name: "In this guide" }).getByRole("link", { name: "Return to the install command" }).click();
+  await article.getByRole("link", { name: "How an app gets HTTPS" }).click();
+  await expect(page).toHaveURL(/\/docs\/networking\/https\/$/);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Trace a private HTTPS app" })).toBeVisible();
 });

@@ -52,6 +52,7 @@ set -eu
 cd "$ONE_FIXTURE"
 shift 3
 case "$1" in
+profile) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
 query) echo '{"cpu":{"total":8},"memory":{"total":34359738368}}' ;;
 network) echo '10.42.0.1/24' ;;
 info) test -f state ;;

@@ -50,6 +50,19 @@ set -eu
 shift 3
 printf '%s\n' "$*" >> "$ONE_TEST/calls"
 case "$1" in
+ profile)
+  case "$2" in
+   get) if [ -e "$ONE_TEST/pin" ]; then cat "$ONE_TEST/pin"; fi ;;
+   set) printf '%s' "${4#user.one.image=}" > "$ONE_TEST/pin" ;;
+   *) exit 2 ;;
+  esac ;;
+ image)
+  case "$2" in
+   list) echo '[]' ;;
+   copy) touch "$ONE_TEST/copied" ;;
+   *) exit 2 ;;
+  esac ;;
+ query) test -f "$ONE_TEST/copied" && echo '{"target":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
  list)
   if [ -e "$ONE_TEST/created" ]; then
    printf '%s\n' '[{"name":"alpha","status":"Stopped","expanded_config":{"limits.cpu":"2","limits.memory":"2048MiB","user.metalfleet.ssh-port":"2201"},"expanded_devices":{"root":{"size":"20GiB"},"eth0":{"ipv4.address":"10.42.0.101"}}}]'
@@ -113,7 +126,14 @@ esac
 	if _, err = b.Apply(context.Background(), provider.Change{OperationID: "op-resize", Action: provider.Resize, Machine: v.machine()}); err != nil {
 		t.Fatal(err)
 	}
+	pinned, err := incusBaseImage(context.Background())
+	if err != nil || pinned != "local:"+strings.Repeat("a", 64) {
+		t.Fatal("failed to reuse pinned image", err)
+	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if strings.Count(string(calls), "image copy") != 1 || !strings.Contains(string(calls), "init "+pinned) {
+		t.Fatal("expected one base-image copy and VM creation by fingerprint")
+	}
 	for _, want := range []string{"exec alpha --mode non-interactive -- python3 - --wait-for-cloud-init", "config set alpha limits.cpu=2 limits.memory=2048MiB", "config device set alpha root size=20GiB"} {
 		if !strings.Contains(string(calls), want) {
 			t.Fatalf("missing %s in %s", want, calls)

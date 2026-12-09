@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,69 @@ import (
 
 type Incus struct{ PublicIP string }
 
+func validImageFingerprint(pin string) bool {
+	if len(pin) != 64 || strings.ToLower(pin) != pin {
+		return false
+	}
+	_, err := hex.DecodeString(pin)
+	return err == nil
+}
+
+// Keep the selected base image in the local image store and persist its full
+// fingerprint in the managed profile. Changing the upstream alias afterwards
+// cannot change what new fleet VMs boot.
+func incusBaseImage(ctx context.Context) (string, error) {
+	const alias = "one-debian-trixie-vm"
+	raw, err := command(ctx, nil, "profile", "get", "metal-fleet", "user.one.image")
+	if err != nil {
+		return "", err
+	}
+	pin := strings.TrimSpace(string(raw))
+	initial := pin == ""
+	if initial {
+		// A previous copy may have finished before the pin was recorded.
+		raw, err = command(ctx, nil, "image", "list", "local:", alias, "--format=json")
+		if err != nil {
+			return "", err
+		}
+		var images []struct{ Aliases []struct{ Name string } }
+		if err = json.Unmarshal(raw, &images); err != nil {
+			return "", err
+		}
+		found := false
+		for _, img := range images {
+			for _, a := range img.Aliases {
+				if a.Name == alias {
+					found = true
+				}
+			}
+		}
+		if !found {
+			if _, err = command(ctx, nil, "image", "copy", "images:debian/trixie/cloud", "local:", "--vm", "--alias", alias); err != nil {
+				return "", err
+			}
+		}
+		raw, err = command(ctx, nil, "query", "/1.0/images/aliases/"+alias)
+		if err != nil {
+			return "", err
+		}
+		var image struct{ Target string }
+		if err = json.Unmarshal(raw, &image); err != nil {
+			return "", err
+		}
+		pin = image.Target
+	}
+	if !validImageFingerprint(pin) {
+		return "", errors.New("invalid Incus image fingerprint in the managed profile")
+	}
+	if initial {
+		if _, err = command(ctx, nil, "profile", "set", "metal-fleet", "user.one.image="+pin); err != nil {
+			return "", err
+		}
+	}
+	return "local:" + pin, nil
+}
+
 func command(ctx context.Context, input any, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "incus", append([]string{"--force-local", "--project", "default"}, args...)...)
 	if raw, ok := input.(io.Reader); ok {
@@ -31,6 +95,13 @@ func command(ctx context.Context, input any, args ...string) ([]byte, error) {
 			return nil, e
 		}
 		cmd.Stdin = strings.NewReader(string(b))
+	}
+	if args[0] == "exec" {
+		// Guest-controlled output must never enter controller memory or diagnostics.
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("guest command failed: %w", err)
+		}
+		return nil, nil
 	}
 	out, e := cmd.CombinedOutput()
 	if e != nil {
@@ -185,7 +256,11 @@ func (b *Incus) apply(ctx context.Context, change provider.Change) error {
 		network := map[string]any{"version": 2, "ethernets": map[string]any{"eth0": map[string]any{"match": map[string]string{"macaddress": mac}, "set-name": "eth0", "dhcp4": false, "addresses": []string{v.IP + "/24"}, "routes": []any{map[string]any{"to": "default", "via": gateway}}, "nameservers": map[string]any{"addresses": []string{gateway}}}}}
 		netJSON, _ := json.Marshal(network)
 		cfg := map[string]any{"config": map[string]string{"user.metalfleet.managed": "true", "user.one.id": v.ID, "user.metalfleet.ssh-port": strconv.Itoa(v.SSHPort), "user.metalfleet.ssh-ip": b.PublicIP, "limits.cpu": strconv.Itoa(v.Resources.CPU), "limits.memory": fmt.Sprintf("%dMiB", v.Resources.Memory), "boot.autostart": "false", "cloud-init.user-data": change.CloudInit, "cloud-init.network-config": string(netJSON)}, "devices": map[string]any{"root": map[string]string{"type": "disk", "path": "/", "pool": "metal-fleet", "size": fmt.Sprintf("%dGiB", v.Resources.Disk)}, "eth0": map[string]string{"type": "nic", "name": "eth0", "network": "mfbr0", "hwaddr": mac, "ipv4.address": v.IP, "security.ipv4_filtering": "true", "security.mac_filtering": "true"}, "cloud-init": map[string]string{"type": "disk", "source": "cloud-init:config"}}}
-		if _, e = command(ctx, cfg, "init", "images:debian/trixie/cloud", v.Name, "--vm", "--profile", "metal-fleet"); e != nil {
+		image, err := incusBaseImage(ctx)
+		if err != nil {
+			return err
+		}
+		if _, e = command(ctx, cfg, "init", image, v.Name, "--vm", "--profile", "metal-fleet"); e != nil {
 			return e
 		}
 	}

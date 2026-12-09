@@ -189,6 +189,43 @@ func (s *Store) Finish(v VM, op Operation, deleted bool) error {
 	return tx.Commit()
 }
 
+// App grants are fleet-wide for the single owner. Dashboard sessions are per browser.
+func (s *Store) logoutBrowser(sessionHash string) error {
+	_, err := s.db.Exec(`DELETE FROM records WHERE kind='credential' AND (
+		json_extract(data,'$.kind') IN ('app','ticket') OR
+		(json_extract(data,'$.kind')='session' AND json_extract(data,'$.hash')=?))`, sessionHash)
+	return err
+}
+
+func (s *Store) resetSessions(previousHash, nextHash string, retryMarker Credential) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if nextHash == "" {
+		nextHash = previousHash
+	}
+	result, err := tx.Exec(`UPDATE records SET data=json_quote(?) WHERE kind='settings' AND id='password' AND json_extract(data,'$')=?`, nextHash, previousHash)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return errors.New("password changed; sign in again")
+	}
+	if _, err = tx.Exec(`DELETE FROM records WHERE kind IN ('credential','device')`); err != nil {
+		return err
+	}
+	if err = insertCredential(tx, retryMarker); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Remove the key, any unclaimed approvals, and its issued tokens together.
 func (s *Store) revokeKey(id string) error {
 	tx, err := s.db.Begin()
@@ -232,14 +269,19 @@ func (s *Store) ConsumeDevice(deviceID string, credential Credential) error {
 			return errors.New("device key was revoked")
 		}
 	}
+	if err = insertCredential(tx, credential); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertCredential(tx *sql.Tx, credential Credential) error {
 	data, err := json.Marshal(credential)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`INSERT INTO records(kind,id,data) VALUES('credential',?,?)`, credential.ID, string(data)); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = tx.Exec(`INSERT INTO records(kind,id,data) VALUES('credential',?,?)`, credential.ID, string(data))
+	return err
 }
 
 // Pin the driver before it can inspect or mutate a fleet. In particular a

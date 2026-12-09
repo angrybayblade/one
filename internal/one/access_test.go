@@ -6,7 +6,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
-	"io"
 	"metalfleet/provider"
 	"net/http"
 	"net/http/httptest"
@@ -136,7 +135,7 @@ func TestCLIKeyApprovalGenerationAndDeduplication(t *testing.T) {
 	a := APIClient{Profile: Profile{Endpoint: srv.URL, Token: token}}
 	// Declining must neither create local secrets nor authorize a device.
 	var output bytes.Buffer
-	if _, err := registerIdentity(context.Background(), a, "", false, strings.NewReader("n\n"), &output); err == nil {
+	if _, err := installIdentity(a.Profile.Endpoint, "", false, strings.NewReader("n\n"), &output); err == nil {
 		t.Fatal("decline accepted")
 	}
 	if _, err := os.Stat(filepath.Join(home, ".ssh")); !os.IsNotExist(err) {
@@ -146,7 +145,8 @@ func TestCLIKeyApprovalGenerationAndDeduplication(t *testing.T) {
 	if len(keys) != 0 {
 		t.Fatal(keys)
 	}
-	identity, err := registerIdentity(context.Background(), a, "", false, strings.NewReader("y\n"), &output)
+	approved, err := installIdentity(a.Profile.Endpoint, "", false, strings.NewReader("y\n"), &output)
+	identity := approved.Path
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,21 +164,24 @@ func TestCLIKeyApprovalGenerationAndDeduplication(t *testing.T) {
 	if info.Mode().Perm() != 0600 {
 		t.Fatal(info.Mode())
 	}
+	if _, err = e.AddKey(Key{PublicKey: approved.Public}); err != nil {
+		t.Fatal(err)
+	}
 	// Already registered means no repeat prompt and no duplicate key.
-	again, err := registerIdentity(context.Background(), a, "", false, strings.NewReader(""), io.Discard)
+	again, err := approvedIdentity(context.Background(), a, "")
 	keys, _ = records[Key](e.Store, "key")
 	if err != nil || again != identity || len(keys) != 1 {
 		t.Fatal(again, err, keys)
 	}
-	// Registering an explicit public key never uploads the private file.
+	// Bearer tokens cannot enroll a different public key.
 	public := testPublicKey(t)
 	path := filepath.Join(home, "external.pub")
 	os.WriteFile(path, []byte(public), 0644)
-	if _, err = registerIdentity(context.Background(), a, path, true, strings.NewReader(""), io.Discard); err != nil {
-		t.Fatal(err)
+	if _, err = approvedIdentity(context.Background(), a, path); err == nil {
+		t.Fatal("unapproved identity accepted")
 	}
 	keys, _ = records[Key](e.Store, "key")
-	if len(keys) != 2 {
+	if len(keys) != 1 {
 		t.Fatal(keys)
 	}
 }

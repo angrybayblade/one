@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 )
 
 type Engine struct {
+	apps       appRequests
 	Config     Config
 	Store      *Store
 	Backend    provider.Driver
@@ -77,6 +79,7 @@ func (e *Engine) Submit(ctx context.Context, action, name string, input VM) (Ope
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return op, err
 	}
+	previousPort, previousVisibility := v.Port, v.Visibility
 	if action == "create" {
 		if exists {
 			return op, errors.New("VM already exists; inspect it or use resize")
@@ -85,8 +88,18 @@ func (e *Engine) Submit(ctx context.Context, action, name string, input VM) (Ope
 			return op, err
 		}
 		if input.PublicKey != "" {
-			if _, err = e.addKeyLocked(Key{Name: "Imported from CLI", PublicKey: input.PublicKey}); err != nil {
+			// Older clients include their public key in create requests. Accept
+			// already approved keys without enrolling a new fleet identity.
+			key, err := normalizeKey(input.PublicKey)
+			if err != nil {
 				return op, err
+			}
+			keys, _, err := e.accessKeys()
+			if err != nil {
+				return op, err
+			}
+			if !slices.Contains(keys, key) {
+				return op, errors.New("SSH key needs owner approval")
 			}
 		}
 		v = VM{ID: id("vm"), Name: name, State: "creating", Desired: "running", Resources: input.Resources, Port: welcomePort, Visibility: "private", Created: time.Now().UTC()}
@@ -153,8 +166,16 @@ func (e *Engine) Submit(ctx context.Context, action, name string, input VM) (Ope
 	v.Error = ""
 	e.Config.endpoints(&v)
 	op = Operation{ID: id("op"), VM: name, Action: action, Status: "pending", Created: time.Now().UTC()}
+	routeChanged := action == "delete" || action == "stop" || action == "restart" || (action == "share" && (previousPort != v.Port || previousVisibility != v.Visibility))
+	if routeChanged {
+		e.apps.mu.Lock()
+		defer e.apps.mu.Unlock()
+	}
 	if err = e.Store.Schedule(v, op); err != nil {
 		return Operation{}, err
+	}
+	if routeChanged {
+		e.apps.retireLocked(v.ID)
 	}
 	select {
 	case e.wake <- struct{}{}:

@@ -62,6 +62,24 @@ prepare() {
             ''|*[!0-9./]*) fail 'The existing Metal Fleet bridge has an unexpected IPv4 configuration.' ;;
         esac
     fi
+    image_config=""
+    pin=""
+    if printf '%s\n' "$profiles" | grep -qx metal-fleet; then
+        pin=$(incus profile get metal-fleet user.one.image)
+    fi
+    if [ "$#" -gt 0 ]; then
+        requested=$1
+        printf '%s\n' "$requested" | grep -Eq '^[0-9a-f]{64}$' || fail 'Invalid requested Incus image fingerprint.'
+        [ -z "$pin" ] || [ "$pin" = "$requested" ] || fail 'The requested image differs from the existing fleet pin.'
+        if ! incus image info "local:$requested" >/dev/null 2>&1; then
+            incus image copy "images:$requested" local: --vm --alias one-debian-trixie-vm
+        fi
+        pin=$requested
+    fi
+    if [ -n "$pin" ]; then
+        printf '%s\n' "$pin" | grep -Eq '^[0-9a-f]{64}$' || fail 'Invalid pinned Incus image fingerprint.'
+        image_config="  config: {user.one.image: '$pin'}"
+    fi
     incus admin init --preseed <<PRESEED
 storage_pools:
 - name: metal-fleet
@@ -75,6 +93,7 @@ networks:
     ipv6.address: "none"
 profiles:
 - name: metal-fleet
+$image_config
   devices:
     root:
       type: disk
@@ -93,4 +112,4 @@ PRESEED
     phase ready
 }
 
-prepare
+prepare "$@"

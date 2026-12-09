@@ -5,10 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,13 +58,13 @@ func pollTestDevice(s *Server, e *Engine, d deviceStartResult) *httptest.Respons
 func TestDeviceBrowserApproval(t *testing.T) {
 	e, s, _ := fixture(t)
 	d := startTestDevice(t, e, s)
-	if d.VerificationURI != e.Config.Dashboard()+"/#device="+d.UserCode {
-		t.Fatal("unexpected verification link for an older client")
+	if d.VerificationURI != e.Config.Dashboard()+"/device/" {
+		t.Fatal("expected code-free verification link")
 	}
 	if strings.Contains(d.VerificationURI, d.DeviceCode) {
 		t.Fatal("polling secret leaked into approval link")
 	}
-	w := req(s, "GET", "/api/v1/device/request?code="+d.UserCode, e.Config.Listen, "", nil, ownerCookie(t, s))
+	w := req(s, "POST", "/api/v1/device/request", e.Config.Listen, "", map[string]string{"user_code": d.UserCode}, ownerCookie(t, s))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "SHA256:") {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -218,7 +217,7 @@ func TestCLIUsesOwnerBrowserWithoutToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile, err := readProfile()
-	if !strings.Contains(errOut.String(), srv.URL+"/device/?code=") {
+	if !strings.Contains(errOut.String(), srv.URL+"/device/\n") {
 		t.Fatal("CLI did not use the device approval page")
 	}
 	if err != nil || profile.Token == "" || profile.Identity == "" {
@@ -257,6 +256,7 @@ func TestDeviceEnrollmentTransportGuards(t *testing.T) {
 func TestDeniedBrowserLoginDoesNotWriteSecrets(t *testing.T) {
 	e, s, _ := fixture(t)
 	e.Store.Put("settings", "password", "owner-configured")
+	var terminal bytes.Buffer
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		originalHost := r.Host
@@ -269,7 +269,7 @@ func TestDeniedBrowserLoginDoesNotWriteSecrets(t *testing.T) {
 		s.ServeHTTP(response, r)
 		var body map[string]any
 		json.Unmarshal(response.Body.Bytes(), &body)
-		body["verification_uri"] = "http://" + originalHost + "/#device=" + body["user_code"].(string)
+		body["verification_uri"] = "http://" + originalHost + "/device/"
 		for k, values := range response.Header() {
 			w.Header()[k] = values
 		}
@@ -280,15 +280,18 @@ func TestDeniedBrowserLoginDoesNotWriteSecrets(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	open := func(target string) error {
-		parsed, _ := url.Parse(target)
-		code := strings.TrimPrefix(parsed.Fragment, "device=")
+		if target != srv.URL+"/device/" {
+			return fmt.Errorf("unexpected page")
+		}
+		_, tail, _ := strings.Cut(terminal.String(), "Confirmation code: ")
+		code, _, _ := strings.Cut(tail, "\n")
 		w := req(s, "POST", "/api/v1/device/approve", e.Config.Listen, "", map[string]any{"user_code": code, "approve": false}, ownerCookie(t, s))
 		if w.Code != 200 {
 			return fmt.Errorf("test denial failed: %d", w.Code)
 		}
 		return nil
 	}
-	_, err := browserLogin(context.Background(), Profile{Endpoint: srv.URL}, "", false, open, io.Discard)
+	_, err := browserLogin(context.Background(), Profile{Endpoint: srv.URL}, "", false, open, &terminal)
 	if err == nil || !strings.Contains(err.Error(), "denied") {
 		t.Fatal(err)
 	}

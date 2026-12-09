@@ -61,17 +61,18 @@ type Capacity struct {
 	FreeDisk  int64     `json:"free_disk_gib"`
 }
 type Config struct {
-	Provider string    `json:"provider,omitempty"`
-	DevUI    string    `json:"-"` // Explicit loopback-only development frontend; never persisted.
-	DevLogin bool      `json:"-"`
-	DNSFile  string    `json:"dns_credential_file,omitempty"`
-	Domain   string    `json:"domain"`
-	PublicIP string    `json:"public_ip"`
-	Listen   string    `json:"listen"`
-	DataDir  string    `json:"data_dir"`
-	Assets   string    `json:"assets"`
-	Demo     bool      `json:"demo"`
-	Reserve  Resources `json:"reserve"`
+	Provider    string    `json:"provider,omitempty"`
+	DevUI       string    `json:"-"` // Explicit loopback-only development frontend; never persisted.
+	DevLogin    bool      `json:"-"`
+	DNSProvider string    `json:"dns_provider,omitempty"`
+	DNSFile     string    `json:"dns_credential_file,omitempty"`
+	Domain      string    `json:"domain"`
+	PublicIP    string    `json:"public_ip"`
+	Listen      string    `json:"listen"`
+	DataDir     string    `json:"data_dir"`
+	Assets      string    `json:"assets"`
+	Demo        bool      `json:"demo"`
+	Reserve     Resources `json:"reserve"`
 }
 type Credential struct {
 	KeyID   string    `json:"key_id,omitempty"`

@@ -8,11 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -151,14 +153,14 @@ func RunCLI(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
 		fmt.Fprintln(out, `One — personal VMs on your bare metal
 
-one up NAME [--host user@IP --domain example.com --dns cloudflare --provider NAME]
+one up NAME [--host user@IP --domain example.com --dns NAME --provider NAME]
             [--cpu 1 --memory 1GiB --disk 10GiB --key ~/.ssh/id_ed25519.pub]
             [--yes | --skip-ssh-key]
 one serve [--provider NAME | --demo] [--listen 127.0.0.1:7080 --data .one --assets web/out]
           [--dev-ui http://127.0.0.1:3001 [--dev-login]]
 one login --endpoint https://one.example.com [--key PATH] [--no-browser]
-          [--skip-ssh-key] [--token-env ONE_TOKEN --yes]
-one providers
+          [--skip-ssh-key] [--token-env ONE_TOKEN]
+one providers [dns]
 one version
 one host status [--json]
 one list [--json]
@@ -178,7 +180,7 @@ one ssh NAME [-- SSH options or remote command]
 one open NAME [--print]
 one bootstrap --config /etc/one/config.json
 
-Flags may precede or follow NAME. DNS token: CLOUDFLARE_API_TOKEN.
+Flags may precede or follow NAME. Default DNS provider: cloudflare (CLOUDFLARE_API_TOKEN).
 Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		return nil
 	}
@@ -194,8 +196,14 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	case "egress":
 		return egressCLI(ctx, args[1:], out, errOut)
 	case "providers":
+		if len(args) == 2 && args[1] == "dns" {
+			for _, name := range slices.Sorted(maps.Keys(dnsProviders)) {
+				fmt.Fprintf(out, "%s\t%s\n", name, dnsProviders[name].credentialEnv)
+			}
+			return nil
+		}
 		if len(args) != 1 {
-			return errors.New("usage: one providers")
+			return errors.New("usage: one providers [dns]")
 		}
 		return listProviders(out)
 	case "check-install":
@@ -207,6 +215,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	case "bootstrap":
 		f := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
 		path := f.String("config", "/etc/one/config.json", "configuration")
+		keyFile := f.String("key", "", "public key file approved by the installing workstation")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
@@ -220,7 +229,19 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		}
 		defer engine.Store.Close()
 		s := NewServer(engine)
-		setup, token, e := s.Bootstrap()
+		var keyID string
+		if *keyFile != "" {
+			public, err := readPublicKey(*keyFile)
+			if err != nil {
+				return err
+			}
+			key, err := engine.AddKey(Key{Name: "Installing workstation", PublicKey: public})
+			if err != nil {
+				return err
+			}
+			keyID = key.ID
+		}
+		setup, token, e := s.bootstrap(keyID)
 		if e != nil {
 			return e
 		}
@@ -230,7 +251,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		endpoint := f.String("endpoint", "", "dashboard HTTPS URL")
 		tokenEnv := f.String("token-env", "ONE_TOKEN", "environment variable holding API token")
 		keyPath := f.String("key", "", "local SSH public key path")
-		yes := f.Bool("yes", false, "approve SSH key registration without prompting")
+		f.Bool("yes", false, "accepted for compatibility with noninteractive login")
 		skip := f.Bool("skip-ssh-key", false, "log in without registering SSH access")
 		noBrowser := f.Bool("no-browser", false, "print the approval link without opening a browser")
 		if e := f.Parse(args[1:]); e != nil {
@@ -259,7 +280,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 				return e
 			}
 			if !*skip {
-				p.Identity, e = registerIdentity(ctx, APIClient{Profile: p}, *keyPath, *yes, os.Stdin, errOut)
+				p.Identity, e = approvedIdentity(ctx, APIClient{Profile: p}, *keyPath)
 				if e != nil {
 					return e
 				}
@@ -295,7 +316,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	providerName := f.String("provider", "", "VM provider for host installation")
 	host := f.String("host", "", "existing SSH destination")
 	domain := f.String("domain", "", "DNS suffix")
-	dns := f.String("dns", "cloudflare", "DNS provider")
+	dns := f.String("dns", defaultDNSProvider, "DNS provider")
 	port := f.Int("port", 80, "guest HTTP port")
 	visibility := f.String("visibility", "private", "private, public, disabled")
 	asJSON := f.Bool("json", false, "JSON output")
@@ -339,6 +360,9 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	if explicit["provider"] && (cmd != "up" || *host == "") {
 		return errors.New("--provider selects the runtime at host installation; use one up NAME --host ... --domain ...")
 	}
+	if explicit["dns"] && (cmd != "up" || *host == "") {
+		return errors.New("--dns selects the DNS provider at host installation; use one up NAME --host ... --domain ...")
+	}
 	p, profileErr := readProfile()
 	if cmd == "up" && *host != "" {
 		if !validName(name) {
@@ -363,11 +387,8 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		if *domain == "" {
 			return errors.New("first up requires --domain")
 		}
-		if *dns != "cloudflare" {
-			return errors.New("POC supports --dns cloudflare")
-		}
 		var e error
-		p, e = Install(ctx, InstallOptions{Provider: *providerName, Host: *host, Domain: *domain, PublicIP: *publicIP, Bundle: *bundle}, errOut)
+		p, e = Install(ctx, InstallOptions{Provider: *providerName, DNSProvider: *dns, SkipKey: *skipKey, KeyPath: *keyPath, Yes: *yes, Host: *host, Domain: *domain, PublicIP: *publicIP, Bundle: *bundle}, errOut)
 		if e != nil {
 			return e
 		}
@@ -497,7 +518,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		} else {
 			action = "create"
 			if !*skipKey {
-				identity, err := registerIdentity(ctx, a, *keyPath, *yes, os.Stdin, errOut)
+				identity, err := approvedIdentity(ctx, a, *keyPath)
 				if err != nil {
 					return err
 				}

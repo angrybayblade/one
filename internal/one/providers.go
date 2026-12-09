@@ -66,6 +66,14 @@ func openEngine(c Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.DNSProvider != "" {
+		if _, err := c.dnsDefinition(); err != nil {
+			return nil, err
+		}
+		if !c.Demo && c.DNSFile == "" {
+			return nil, errors.New("configured DNS provider needs dns_credential_file")
+		}
+	}
 	store, err := OpenStore(c.DataDir)
 	if err != nil {
 		return nil, err

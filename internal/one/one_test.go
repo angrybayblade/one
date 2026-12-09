@@ -16,8 +16,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -227,17 +227,40 @@ func TestAPIAuthOriginAndRevocation(t *testing.T) {
 		t.Fatal("cross-origin request accepted")
 	}
 	w = req(s, "POST", "/api/v1/tokens", host, token, map[string]string{"name": "new"})
+	if w.Code != 403 {
+		t.Fatal("minting requires an owner session")
+	}
+	w = req(s, "POST", "/api/v1/tokens", host, "", map[string]string{"name": "new"}, cookie)
 	var result map[string]string
 	json.Unmarshal(w.Body.Bytes(), &result)
 	if w.Code != 201 {
 		t.Fatal(w.Body.String())
 	}
-	if w = req(s, "DELETE", "/api/v1/tokens/"+result["id"], host, token, nil); w.Code != 200 {
+	if w = req(s, "DELETE", "/api/v1/tokens/"+result["id"], host, "", nil, cookie); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 	if w = req(s, "GET", "/api/v1/vms", host, result["token"], nil); w.Code != 401 {
 		t.Fatal("revoked token accepted")
 	}
+}
+func dashboardTicket(t *testing.T, page *httptest.ResponseRecorder) string {
+	t.Helper()
+	match := regexp.MustCompile(`ticket: "([0-9a-f]{64})"`).FindStringSubmatch(page.Body.String())
+	if page.Code != 200 || len(match) != 2 || page.Header().Get("Location") != "" {
+		t.Fatalf("expected protected dashboard exchange, status %d", page.Code)
+	}
+	return match[1]
+}
+func redeem(s *Server, host, ticket string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "http://"+host+"/_one/callback", strings.NewReader(url.Values{"ticket": {ticket}}.Encode()))
+	r.Header.Set("Origin", s.Engine.Config.Dashboard())
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	return w
 }
 func TestSetupAndPrivateAppHandoff(t *testing.T) {
 	e, s, _ := fixture(t)
@@ -251,8 +274,8 @@ func TestSetupAndPrivateAppHandoff(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	cookies := w.Result().Cookies()
-	if len(cookies) != 1 {
-		t.Fatal("session cookie missing")
+	if len(cookies) != 2 {
+		t.Fatal("session or browser retry cookie missing")
 	}
 	if w = req(s, "POST", "/api/v1/setup", host, "", map[string]string{"token": setup, "password": "correct horse battery"}); w.Code != 409 {
 		t.Fatal("setup reused")
@@ -262,24 +285,30 @@ func TestSetupAndPrivateAppHandoff(t *testing.T) {
 	if w.Code != 303 {
 		t.Fatal("private app was accessible")
 	}
+	start, err := url.Parse(w.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := w.Result().Cookies()
 	w = req(s, "GET", "/api/v1/authorize?host=evil.test", host, "", nil, cookies...)
 	if w.Code != 400 {
 		t.Fatal("open redirect")
 	}
-	w = req(s, "GET", "/api/v1/authorize?host=alpha.localhost:7080", host, "", nil, cookies...)
-	u, err := url.Parse(w.Header().Get("Location"))
-	if err != nil || u.Host != "alpha.localhost:7080" {
-		t.Fatal(w.Header())
+	w = req(s, "GET", start.RequestURI(), host, "", nil, cookies...)
+	ticket := dashboardTicket(t, w)
+	const guestHost = "alpha.localhost:7080"
+	if redeem(s, guestHost, ticket).Code != 401 || redeem(s, guestHost, ticket, &http.Cookie{Name: s.nonceCookieName(), Value: randomToken()}).Code != 401 {
+		t.Fatal("ticket accepted without initiating cookie")
 	}
-	w = req(s, "GET", u.RequestURI(), u.Host, "", nil)
-	if w.Code != 303 {
-		t.Fatal(w.Body.String())
+	w = redeem(s, guestHost, ticket, nonce...)
+	if w.Code != 204 {
+		t.Fatal(w.Code)
 	}
 	appCookies := w.Result().Cookies()
 	if len(appCookies) != 1 || appCookies[0].Domain != "" || appCookies[0].Name != "one_app" {
 		t.Fatal("unsafe app cookie")
 	}
-	if w = req(s, "GET", u.RequestURI(), u.Host, "", nil); w.Code != 401 {
+	if w = redeem(s, guestHost, ticket, nonce...); w.Code != 401 {
 		t.Fatal("ticket replay accepted")
 	}
 	w = req(s, "GET", "/", "alpha.localhost:7080", "", nil, appCookies...)
@@ -345,71 +374,17 @@ func TestAPIKeyValidation(t *testing.T) {
 	k, _ := ssh.NewPublicKey(pub)
 	key := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
 	w := req(s, "POST", "/api/v1/keys", e.Config.Listen, token, map[string]string{"name": "laptop", "public_key": key})
+	if w.Code != 403 {
+		t.Fatal("key enrollment requires owner session")
+	}
+	cookie := ownerCookie(t, s)
+	w = req(s, "POST", "/api/v1/keys", e.Config.Listen, "", map[string]string{"name": "laptop", "public_key": key}, cookie)
 	if w.Code != 201 {
 		t.Fatal(w.Body.String())
 	}
-	w = req(s, "POST", "/api/v1/keys", e.Config.Listen, token, map[string]string{"name": "bad", "public_key": key + "\n" + key})
+	w = req(s, "POST", "/api/v1/keys", e.Config.Listen, "", map[string]string{"name": "bad", "public_key": key + "\n" + key}, cookie)
 	if w.Code != 400 {
 		t.Fatal("multiple keys accepted")
-	}
-}
-func TestCloudflareIdempotenceAndConflicts(t *testing.T) {
-	for _, conflict := range []bool{false, true} {
-		t.Run(fmt.Sprint(conflict), func(t *testing.T) {
-			var mu sync.Mutex
-			records := []dnsRecord{}
-			if conflict {
-				records = append(records, dnsRecord{Type: "A", Name: "one.example.com", Content: "192.0.2.5"})
-			}
-			creates := 0
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				defer mu.Unlock()
-				if r.Header.Get("Authorization") != "Bearer secret" {
-					t.Error("missing authorization")
-				}
-				if r.URL.Path == "/zones" {
-					respond(w, 200, map[string]any{"success": true, "result": []map[string]string{{"id": "zone1", "name": "example.com", "status": "active"}}})
-					return
-				}
-				if r.Method == "GET" {
-					out := []dnsRecord{}
-					for _, record := range records {
-						if record.Name == r.URL.Query().Get("name") {
-							out = append(out, record)
-						}
-					}
-					respond(w, 200, map[string]any{"success": true, "result": out})
-					return
-				}
-				var record dnsRecord
-				json.NewDecoder(r.Body).Decode(&record)
-				if record.Proxied {
-					t.Error("DNS was proxied")
-				}
-				records = append(records, record)
-				creates++
-				respond(w, 200, map[string]any{"success": true, "result": record})
-			}))
-			defer srv.Close()
-			c := Cloudflare{Token: "secret", BaseURL: srv.URL}
-			err := c.Ensure(context.Background(), "example.com", "203.0.113.10")
-			if conflict {
-				if err == nil || creates != 0 {
-					t.Fatal("conflict overwritten")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = c.Ensure(context.Background(), "example.com", "203.0.113.10"); err != nil {
-				t.Fatal(err)
-			}
-			if creates != 2 {
-				t.Fatalf("expected two records total, got %d", creates)
-			}
-		})
 	}
 }
 func TestTLSAllowlist(t *testing.T) {
@@ -469,6 +444,13 @@ func TestCLIIntegration(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("ONE_PROFILE", t.TempDir()+"/profile.json")
 	t.Setenv("HOME", t.TempDir())
+	identity, err := installIdentity(srv.URL, "", true, nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.AddKey(Key{Name: "install", PublicKey: identity.Public}); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("ONE_TEST_LOGIN_TOKEN", token)
 	if err := RunCLI(context.Background(), []string{"login", "--endpoint", srv.URL, "--token-env", "ONE_TEST_LOGIN_TOKEN", "--yes"}, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
@@ -768,15 +750,18 @@ func TestPrivateAppGrantsFollowVMIdentity(t *testing.T) {
 	vm := createVM(t, e, "alpha")
 	host := e.Config.appURL(vm.Name).Host
 	owner := ownerCookie(t, s)
+	var nonce []*http.Cookie
 	ticket := func() string {
-		w := req(s, "GET", "/api/v1/authorize?host="+url.QueryEscape(host), e.Config.Listen, "", nil, owner)
-		u, err := url.Parse(w.Header().Get("Location"))
-		if w.Code != 303 || err != nil || u.Host != host {
-			t.Fatal("ticket was not issued", w.Code)
+		start := req(s, "GET", "/", host, "", nil)
+		nonce = start.Result().Cookies()
+		auth, err := url.Parse(start.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		return u.RequestURI()
+		w := req(s, "GET", auth.RequestURI(), e.Config.Listen, "", nil, owner)
+		return dashboardTicket(t, w)
 	}
-	app := req(s, "GET", ticket(), host, "", nil).Result().Cookies()
+	app := redeem(s, host, ticket(), nonce...).Result().Cookies()
 	pending := ticket()
 	vm.ID = id("vm")
 	if err := e.Store.Put("vm", vm.Name, vm); err != nil {
@@ -785,10 +770,10 @@ func TestPrivateAppGrantsFollowVMIdentity(t *testing.T) {
 	if w := req(s, "GET", "/", host, "", nil, app...); w.Code != 303 {
 		t.Fatal("retired session remained valid", w.Code)
 	}
-	if w := req(s, "GET", pending, host, "", nil); w.Code != 401 {
+	if w := redeem(s, host, pending, nonce...); w.Code != 401 {
 		t.Fatal("retired ticket remained valid", w.Code)
 	}
-	fresh := req(s, "GET", ticket(), host, "", nil).Result().Cookies()
+	fresh := redeem(s, host, ticket(), nonce...).Result().Cookies()
 	if w := req(s, "GET", "/", host, "", nil, fresh...); w.Code != 200 {
 		t.Fatal("replacement login failed", w.Code)
 	}

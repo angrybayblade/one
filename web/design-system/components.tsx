@@ -8,6 +8,7 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
+import { Check, Clipboard } from "lucide-react";
 import { SteelSurface, type RendererState } from "./steel-surface";
 import {
   APPROVED_MATERIAL,
@@ -37,6 +38,29 @@ export function Button({
     </button>
   );
 }
+export function Copy({ value, label = "Copy" }: { value: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="icon-button"
+      title={copied ? "Copied" : label}
+      aria-label={copied ? "Copied" : label}
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1600);
+        } catch {
+          window.prompt("Copy this value", value);
+        }
+      }}
+    >
+      {copied ? <Check size={15} /> : <Clipboard size={15} />}
+    </button>
+  );
+}
+
 export function LogoMark() {
   return (
     <img

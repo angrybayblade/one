@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 )
 
 type deviceRequest struct {
 	ID        string    `json:"id"`
+	Created   time.Time `json:"created"`
+	RequestIP string    `json:"request_ip,omitempty"`
 	UserHash  string    `json:"user_hash"`
 	Name      string    `json:"name"`
 	PublicKey string    `json:"public_key"`
@@ -24,6 +27,9 @@ func deviceTransport(path string) bool {
 	return path == "/api/v1/device/start" || path == "/api/v1/device/poll"
 }
 func (s *Server) ownerSession(r *http.Request) bool {
+	if r.Header.Get("Authorization") != "" {
+		return false
+	}
 	if s.devOwner(r) {
 		return true
 	}
@@ -33,6 +39,13 @@ func (s *Server) ownerSession(r *http.Request) bool {
 	}
 	_, ok := s.credential(cookie.Value, "session", "")
 	return ok
+}
+func (s *Server) requireOwner(w http.ResponseWriter, r *http.Request) bool {
+	if !s.ownerSession(r) {
+		fail(w, http.StatusForbidden, errors.New("owner browser approval is required"))
+		return false
+	}
+	return true
 }
 func (s *Server) deviceStart(w http.ResponseWriter, r *http.Request) {
 	if s.limited(r) {
@@ -46,6 +59,12 @@ func (s *Server) deviceStart(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
+	input.Name = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, input.Name))
 	if len(input.Name) > 100 {
 		fail(w, 400, errors.New("device name too long"))
 		return
@@ -95,17 +114,13 @@ func (s *Server) deviceStart(w http.ResponseWriter, r *http.Request) {
 	raw := randomToken()
 	user := strings.ToUpper(randomToken()[:8])
 	user = user[:4] + "-" + user[4:]
-	request := deviceRequest{ID: digest(raw), UserHash: digest(user), Name: input.Name, PublicKey: input.PublicKey, Status: "pending", Expires: time.Now().Add(10 * time.Minute)}
+	now := time.Now().UTC()
+	request := deviceRequest{Created: now, RequestIP: s.clientIP(r), ID: digest(raw), UserHash: digest(user), Name: input.Name, PublicKey: input.PublicKey, Status: "pending", Expires: now.Add(10 * time.Minute)}
 	if err = s.Engine.Store.Put("device", request.ID, request); err != nil {
 		fail(w, 500, err)
 		return
 	}
-	// Older v1 CLIs validate the legacy link exactly. New clients request a page link.
-	verificationPath := "/#device=" + user
-	if r.URL.Query().Get("verification") == "path" {
-		verificationPath = "/device/?code=" + user
-	}
-	respond(w, 201, map[string]any{"device_code": raw, "user_code": user, "verification_uri": s.Engine.Config.Dashboard() + verificationPath, "expires_in": 600, "interval": 1})
+	respond(w, 201, map[string]any{"device_code": raw, "user_code": user, "verification_uri": s.Engine.Config.Dashboard() + "/device/", "expires_in": 600, "interval": 1})
 }
 func (s *Server) findDevice(code string) (deviceRequest, error) {
 	requests, err := records[deviceRequest](s.Engine.Store, "device")
@@ -124,9 +139,15 @@ func (s *Server) deviceInfo(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, errors.New("sign in as the owner to review this device"))
 		return
 	}
+	var input struct {
+		UserCode string `json:"user_code"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	d, err := s.findDevice(r.URL.Query().Get("code"))
+	d, err := s.findDevice(input.UserCode)
 	if err != nil {
 		fail(w, 410, errors.New("device request expired or was already used"))
 		return
@@ -140,14 +161,12 @@ func (s *Server) deviceInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		fingerprint = ssh.FingerprintSHA256(key)
 	}
-	respond(w, 200, map[string]any{"name": d.Name, "fingerprint": fingerprint, "status": d.Status, "expires": d.Expires})
+	if d.Created.IsZero() {
+		d.Created = d.Expires.Add(-10 * time.Minute)
+	}
+	respond(w, 200, map[string]any{"request_ip": d.RequestIP, "created": d.Created, "name": d.Name, "fingerprint": fingerprint, "status": d.Status, "expires": d.Expires})
 }
 func (s *Server) deviceApprove(w http.ResponseWriter, r *http.Request) {
-	// Even an existing API credential cannot silently enroll another device.
-	if !s.ownerSession(r) {
-		fail(w, 403, errors.New("owner browser approval is required"))
-		return
-	}
 	var input struct {
 		UserCode string `json:"user_code"`
 		Approve  bool   `json:"approve"`
@@ -157,6 +176,11 @@ func (s *Server) deviceApprove(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Even an existing API credential cannot silently enroll another device.
+	if !s.ownerSession(r) {
+		fail(w, 403, errors.New("owner browser approval is required"))
+		return
+	}
 	d, err := s.findDevice(input.UserCode)
 	if err != nil {
 		fail(w, 410, errors.New("device request expired or was already used"))

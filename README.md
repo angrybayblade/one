@@ -6,6 +6,18 @@ This is a single-owner proof of concept inspired by exe.dev. Each installation m
 
 Release `0.1.0` includes encrypted outbound credentials and automatic migration of existing grants. Back up the fleet encryption key separately when upgrading. Run `one version` to check the installed CLI. [Credential storage and recovery](docs/EGRESS.md#credential-storage-and-recovery) · [Next release cycle](PLAN.md#next-release-cycle)
 
+## Get started
+
+Choose the guide that matches what you want to try.
+
+| I want to… | Start here |
+| --- | --- |
+| Explore the console and CLI on my computer | [Start the local demo](#try-it-locally). A simulated machine can serve a demo page. |
+| SSH into a real VM on my Mac | [Start the Firecracker development host](docs/DEVELOPMENT.md#run-real-firecracker-guests-on-a-mac). Requires an M3 or newer Mac with macOS 15+. |
+| Run my own fleet with public DNS and private HTTPS apps | [Check my Linux server and install One](docs/DEPLOYMENT.md#host-compatibility). |
+
+Once One is running, open **One documentation** in the console footer, or **Setup and sign-in guides** on the sign-in page. The guides are available before owner setup at `/docs/` on your dashboard. Each step has a command or console action, its expected result, and troubleshooting. [Open local guides](http://127.0.0.1:7080/docs/)
+
 ## Try it locally
 
 Install Go 1.26 or later, Node.js 24 or later with npm, and Make. From a terminal run the following.
@@ -19,10 +31,11 @@ make dev
 
 Open the [local console](http://127.0.0.1:7080). A fresh checkout starts a simulated fleet and signs you into the loopback developer session. Create a machine in the browser, then open its detail page to configure resources and app access. UI edits appear through Next.js Fast Refresh.
 
-`make dev` also installs the CLI in `~/.local/bin`. In a second terminal, approve your device in the browser and create a demo machine.
+`make dev` also installs the CLI in `~/.local/bin`. In a second terminal **at the repository root**, select a separate demo profile, approve your device in the browser and create a demo machine.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
+export ONE_PROFILE="$PWD/.one/demo-profile.json"
 one login --endpoint http://127.0.0.1:7080
 one up dev
 one open dev
@@ -32,9 +45,9 @@ To run real Firecracker guests locally on a compatible Mac, follow the [developm
 
 ## Deploy on your server
 
-Start with an existing Debian 13 or Ubuntu 24.04 LTS host, KVM, SSH access with root or passwordless sudo, and a public IPv4 assigned to the host. Use an active Cloudflare zone and export a zone-scoped token as `CLOUDFLARE_API_TOKEN`. Check the host and firewall requirements before installing. [Deployment and host compatibility](docs/DEPLOYMENT.md)
+Start with an existing Debian 13 or Ubuntu 24.04 LTS host, KVM, SSH access with root or passwordless sudo, and a public IPv4 assigned to the host. Use a domain you control in Cloudflare. The setup guide shows how to verify SSH and firewall access, choose the DNS suffix, create the scoped DNS token, and load it on your workstation. [Host and firewall requirements](docs/DEPLOYMENT.md#host-compatibility) · [Create and load the Cloudflare token](docs/DEPLOYMENT.md#authorize-dns-changes-in-cloudflare)
 
-From the repository root, substitute your SSH destination and DNS suffix in this example. The default runtime is Incus. Add `--provider firecracker` or `--provider qemu` on the first install to select another runtime.
+From the repository root, substitute your SSH destination and DNS suffix in this example. One installs Incus to run the VMs and manage their disks and private network on that host. [Runtime alternatives](docs/VM_PROVIDERS.md)
 
 ```sh
 make release
@@ -78,6 +91,7 @@ one show sandbox
 | [Outbound credentials](docs/EGRESS.md) | Share a host-stored GitHub, Doppler, or API credential across selected VMs for one API hostname, and rotate the token once |
 | [Architecture and API](docs/ARCHITECTURE.md) | Controller, operation queue, access, networking, and HTTP endpoints |
 | [VM provider contract](docs/VM_PROVIDERS.md) | Implementing and installing a runtime driver |
+| [DNS providers](docs/DNS_PROVIDERS.md) | Selecting a DNS provider, rotating its credential, and adding an adapter |
 | [Real-host acceptance](docs/ACCEPTANCE.md) | Verifying DNS, TLS, guest isolation, persistence, and reboot behavior on your infrastructure |
 | [Design system](docs/DESIGN_SYSTEM.md) | Shared dashboard components, materials, and themes |
 

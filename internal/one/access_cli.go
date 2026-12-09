@@ -117,40 +117,41 @@ func deviceName() string {
 	return name
 }
 
-// The token-based path remains available for explicitly configured automation.
-// Interactive login uses browser approval instead of requiring an API token.
-func registerIdentity(ctx context.Context, a APIClient, path string, yes bool, input io.Reader, output io.Writer) (string, error) {
+// Fleet tokens can use an already approved identity. New keys are enrolled
+// in the owner browser or through the host installer over privileged SSH.
+func approvedIdentity(ctx context.Context, a APIClient, path string) (string, error) {
 	identity, err := prepareIdentity(path, a.Profile)
 	if err != nil {
 		return "", err
 	}
 	var keys []Key
-	if err = a.Call(ctx, "GET", "/keys", nil, &keys); err != nil {
+	if err := a.Call(ctx, "GET", "/keys", nil, &keys); err != nil {
 		return "", err
 	}
-	for _, existing := range keys {
-		if identity.Public == existing.PublicKey {
+	for _, key := range keys {
+		if key.PublicKey == identity.Public {
 			return identity.Path, nil
 		}
+	}
+	return "", errors.New("this SSH key needs owner approval; use browser-based one login without a token, or --skip-ssh-key for API-only access")
+}
+
+func installIdentity(endpoint, path string, yes bool, input io.Reader, output io.Writer) (localSSHIdentity, error) {
+	identity, err := prepareIdentity(path, Profile{})
+	if err != nil {
+		return identity, err
 	}
 	verb := "Register"
 	if identity.private != nil {
 		verb = "Generate and register"
 	}
-	fmt.Fprintf(output, "%s SSH key for %s\n  %s\n  %s\nThis key will grant access to all One VMs. Private key stays on this computer.\n", verb, a.Profile.Endpoint, identity.Path+".pub", identity.fingerprint())
+	fmt.Fprintf(output, "%s SSH key for %s\n  %s\n  %s\nThis key will grant access to all One VMs. Private key stays on this computer.\n", verb, endpoint, identity.Path+".pub", identity.fingerprint())
 	if !yes {
 		fmt.Fprint(output, "Allow? [y/N] ")
 		line, _ := bufio.NewReader(input).ReadString('\n')
 		if strings.ToLower(strings.TrimSpace(line)) != "y" && strings.ToLower(strings.TrimSpace(line)) != "yes" {
-			return "", errors.New("SSH key registration declined; use --skip-ssh-key to continue without SSH access, or --yes to approve in automation")
+			return identity, errors.New("SSH key registration declined; use --skip-ssh-key to continue without SSH access, or --yes to approve in automation")
 		}
 	}
-	if err = identity.persist(); err != nil {
-		return "", err
-	}
-	if err = a.Call(ctx, "POST", "/keys", Key{Name: deviceName(), PublicKey: identity.Public}, nil); err != nil {
-		return "", err
-	}
-	fmt.Fprintln(output, "SSH key approved. One will synchronize access across your fleet.")
-	return identity.Path, nil
+	return identity, identity.persist()
 }

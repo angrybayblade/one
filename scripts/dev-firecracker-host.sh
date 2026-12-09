@@ -63,7 +63,7 @@ UMask=0077
 WantedBy=multi-user.target
 UNIT
 if [ ! -s "$state/bootstrap.json" ]; then
-    "$binary" bootstrap --config /etc/one/config.json > "$state/bootstrap.next"
+    "$binary" bootstrap --config /etc/one/config.json --key "$PWD/install-key.pub" > "$state/bootstrap.next"
     mv "$state/bootstrap.next" "$state/bootstrap.json"
 fi
 systemctl daemon-reload

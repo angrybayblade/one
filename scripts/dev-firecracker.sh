@@ -40,6 +40,13 @@ case "$1" in
         mkdir -p dist
         CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o dist/one-dev-linux ./cmd/one
         remote 'sudo install -d -m 0700 /var/lib/one-dev/stage'
+        if ! remote 'sudo test -s /var/lib/one-dev/bootstrap.json'; then
+            mkdir -p "$state"
+            if [ ! -e "$state/id_ed25519" ]; then
+                ssh-keygen -q -t ed25519 -N '' -C one-local-firecracker -f "$state/id_ed25519"
+            fi
+            remote 'sudo tee /var/lib/one-dev/stage/install-key.pub >/dev/null' < "$state/id_ed25519.pub"
+        fi
         COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist/one-dev-linux installer/linuxvm/driver.py installer/egress-guest.py installer/setup-firewall.sh scripts/dev-firecracker-host.sh |
             remote 'sudo tar --touch -xf - -C /var/lib/one-dev/stage'
         # shellcheck disable=SC2029 # All three arguments are validated above.
@@ -56,10 +63,7 @@ case "$1" in
         endpoint="http://127.0.0.1:$2"
         # A restart must not enroll a revoked key again.
         token=$(remote 'sudo cat /var/lib/one-dev/bootstrap.json' | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).token')
-        if [ ! -f "$state/profile.json" ]; then
-            if [ ! -e "$state/id_ed25519" ]; then
-                ssh-keygen -q -t ed25519 -N '' -C one-local-firecracker -f "$state/id_ed25519"
-            fi
+        if [ ! -f "$state/profile.json" ] && [ -f "$state/id_ed25519.pub" ]; then
             ONE_ENDPOINT="$endpoint" ONE_TOKEN="$token" ONE_PROFILE="$PWD/$state/profile.json" \
                 dist/one-dev login --endpoint "$endpoint" --key "$PWD/$state/id_ed25519.pub" --yes
         else

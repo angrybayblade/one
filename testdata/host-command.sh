@@ -61,6 +61,7 @@ case "${0##*/}" in
             'profile list -f csv -c n')
                 if [ -e "$root/resources" ]; then printf 'metal-fleet\n'; fi
                 ;;
+            'profile get metal-fleet user.one.image') ;;
             'network get mfbr0 ipv4.address') printf '10.42.0.1/24\n' ;;
             'admin init --preseed')
                 cat > "$root/preseed"

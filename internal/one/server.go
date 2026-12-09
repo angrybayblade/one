@@ -23,13 +23,17 @@ import (
 )
 
 type Server struct {
-	Engine     *Engine
-	mux        *http.ServeMux
-	egressWake chan struct{}
-	devSession string // scoped to the lifetime of this preview process
-	mu         sync.Mutex
-	attempts   map[string][]time.Time
-	nextSweep  time.Time
+	Engine         *Engine
+	mux            *http.ServeMux
+	egressWake     chan struct{}
+	devSession     string // scoped to the lifetime of this preview process
+	mu             sync.Mutex
+	attempts       map[string][]time.Time
+	nextSweep      time.Time
+	staticHashes   map[string]string
+	loginBudget    []time.Time
+	nextSlowLogin  time.Time
+	nextOwnerRetry time.Time
 }
 
 func NewServer(e *Engine) *Server {
@@ -43,12 +47,14 @@ func NewServer(e *Engine) *Server {
 	s.mux = m
 	m.HandleFunc("POST /api/v1/device/start", s.deviceStart)
 	m.HandleFunc("POST /api/v1/device/poll", s.devicePoll)
-	m.HandleFunc("GET /api/v1/device/request", s.deviceInfo)
+	m.HandleFunc("POST /api/v1/device/request", s.deviceInfo)
 	m.HandleFunc("POST /api/v1/device/approve", s.deviceApprove)
 	m.HandleFunc("GET /api/v1/session", s.session)
 	m.HandleFunc("POST /api/v1/setup", s.setup)
 	m.HandleFunc("POST /api/v1/login", s.login)
 	m.HandleFunc("POST /api/v1/logout", s.logout)
+	m.HandleFunc("POST /api/v1/logout-all", s.accountSecurity)
+	m.HandleFunc("POST /api/v1/password", s.accountSecurity)
 	m.HandleFunc("GET /api/v1/authorize", s.authorize)
 	m.HandleFunc("GET /api/v1/host", s.host)
 	m.HandleFunc("GET /api/v1/vms", s.vms)
@@ -145,10 +151,16 @@ func (s *Server) admin(r *http.Request) bool {
 	return s.ownerSession(r)
 }
 func (s *Server) issue(kind, name, host string, ttl time.Duration) (string, Credential, error) {
+	return s.issueForKey(kind, name, host, ttl, "")
+}
+func (s *Server) issueForKey(kind, name, host string, ttl time.Duration, keyID string) (string, Credential, error) {
+	raw, c := newCredential(kind, name, host, ttl, keyID)
+	return raw, c, s.Engine.Store.Put("credential", c.ID, c)
+}
+func newCredential(kind, name, host string, ttl time.Duration, keyID string) (string, Credential) {
 	raw := randomToken()
-	c := Credential{ID: id("cred"), Name: name, Kind: kind, Hash: digest(raw), Host: host, Expires: time.Now().Add(ttl), Created: time.Now().UTC()}
-	e := s.Engine.Store.Put("credential", c.ID, c)
-	return raw, c, e
+	now := time.Now().UTC()
+	return raw, Credential{KeyID: keyID, ID: id("cred"), Name: name, Kind: kind, Hash: digest(raw), Host: host, Expires: now.Add(ttl), Created: now}
 }
 func (s *Server) setCookie(w http.ResponseWriter, name, value string, max int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", Secure: !s.Engine.Config.localGateway(), HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: max})
@@ -165,8 +177,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.guest(w, r)
 		return
 	}
+	if !c.localGateway() {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
+	w.Header().Set("Content-Security-Policy", s.dashboardCSP(r.URL.Path))
 	if r.Method == http.MethodGet && consolePage(r.URL.Path) && s.localDevLogin(r) && r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "document" {
 		setDevCookie(w, s.devSession, 0)
 		if host := r.URL.Query().Get("return_to"); r.URL.Path == "/" && host != "" {
@@ -198,19 +213,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	var password string
 	err := s.Engine.Store.Get("settings", "password", &password)
-	respond(w, 200, map[string]any{"authenticated": s.admin(r), "needs_setup": errors.Is(err, sql.ErrNoRows) && !s.devOwner(r), "demo": s.Engine.Config.Demo})
+	respond(w, 200, map[string]any{"authenticated": s.admin(r), "password_configured": err == nil, "needs_setup": errors.Is(err, sql.ErrNoRows) && !s.devOwner(r), "demo": s.Engine.Config.Demo})
 }
-func (s *Server) limited(r *http.Request) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Server) clientIP(r *http.Request) string {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	now := time.Now()
 	if net.ParseIP(host).IsLoopback() && !s.Engine.Config.localGateway() {
 		// The installed Caddy overwrites this field with its direct peer address.
 		if client := net.ParseIP(r.Header.Get("X-One-Client-IP")); client != nil {
 			host = client.String()
 		}
 	}
+	return host
+}
+func (s *Server) limited(r *http.Request) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	host := s.clientIP(r)
+	now := time.Now()
 	cutoff := now.Add(-15 * time.Minute)
 	if !now.Before(s.nextSweep) {
 		for key, times := range s.attempts {
@@ -223,7 +242,11 @@ func (s *Server) limited(r *http.Request) bool {
 	key := r.URL.Path + "|" + host
 	times := s.attempts[key]
 	if len(times) == 0 && len(s.attempts) >= 10000 {
-		return true
+		// The shared password-check budget also applies after eviction.
+		for old := range s.attempts {
+			delete(s.attempts, old)
+			break
+		}
 	}
 	for len(times) > 0 && !times[0].After(cutoff) {
 		times = times[1:]
@@ -271,56 +294,168 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Engine.Store.Delete("credential", cred.ID)
-	s.startSession(w)
+	s.startSession(w, r)
+}
+
+// Cap password verification across source IPs. A separate, slower slot lets
+// a previously throttled source retry without waiting the full fifteen minutes.
+func (s *Server) allowPasswordCheck(r *http.Request) bool {
+	throttled := s.limited(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for len(s.loginBudget) > 0 && !s.loginBudget[0].After(now.Add(-time.Minute)) {
+		s.loginBudget = s.loginBudget[1:]
+	}
+	if throttled || len(s.loginBudget) >= 30 {
+		if now.Before(s.nextSlowLogin) {
+			// A returning owner's browser has one independent slot even when
+			// distributed requests consume the public password-check budget.
+			marker, err := r.Cookie(s.sessionCookieName() + "_retry")
+			if err != nil || now.Before(s.nextOwnerRetry) || !validBrowserNonce(marker.Value) {
+				return false
+			}
+			if _, ok := s.credential(marker.Value, "login_retry", ""); !ok {
+				return false
+			}
+			s.nextOwnerRetry = now.Add(10 * time.Second)
+			return true
+		}
+		s.nextSlowLogin = now.Add(10 * time.Second)
+		return true
+	}
+	s.loginBudget = append(s.loginBudget, now)
+	return true
 }
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	if s.limited(r) {
-		fail(w, 429, errors.New("too many attempts; retry in 15 minutes"))
-		return
-	}
 	var in struct {
 		Password string `json:"password"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
+	if !s.allowPasswordCheck(r) {
+		w.Header().Set("Retry-After", "10")
+		fail(w, 429, errors.New("too many password checks; retry shortly"))
+		return
+	}
 	var hash string
-	if s.Engine.Store.Get("settings", "password", &hash) != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
+	if len(in.Password) > 72 || s.Engine.Store.Get("settings", "password", &hash) != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
 		fail(w, 401, errors.New("invalid credentials"))
 		return
 	}
-	s.startSession(w)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var current string
+	if s.Engine.Store.Get("settings", "password", &current) != nil || current != hash {
+		fail(w, 401, errors.New("credentials changed; sign in again"))
+		return
+	}
+	s.startSession(w, r)
 }
-func (s *Server) startSession(w http.ResponseWriter) {
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 	raw, _, err := s.issue("session", "browser", "", 24*time.Hour)
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
+	s.ensureRetryCookie(w, r)
 	s.setCookie(w, s.sessionCookieName(), raw, 86400)
 	respond(w, 200, map[string]bool{"ok": true})
+}
+
+const retryCookieTTL = 30 * 24 * time.Hour
+
+func newRetryMarker() (string, Credential) {
+	return newCredential("login_retry", "browser retry", "", retryCookieTTL, "")
+}
+
+func (s *Server) ensureRetryCookie(w http.ResponseWriter, r *http.Request) {
+	name := s.sessionCookieName() + "_retry"
+	if cookie, err := r.Cookie(name); err == nil {
+		if _, ok := s.credential(cookie.Value, "login_retry", ""); ok {
+			return
+		}
+	}
+	raw, marker := newRetryMarker()
+	if err := s.Engine.Store.Put("credential", marker.ID, marker); err == nil {
+		s.setCookie(w, name, raw, int(retryCookieTTL/time.Second))
+	}
 }
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c, e := r.Cookie(s.sessionCookieName()); e == nil {
-		if cred, ok := s.credential(c.Value, "session", ""); ok {
-			s.Engine.Store.Delete("credential", cred.ID)
-		}
+	if !s.requireOwner(w, r) {
+		return
 	}
-	creds, err := records[Credential](s.Engine.Store, "credential")
-	if err != nil {
+	var sessionHash string
+	if cookie, err := r.Cookie(s.sessionCookieName()); err == nil {
+		sessionHash = digest(cookie.Value)
+	}
+	if err := s.Engine.Store.logoutBrowser(sessionHash); err != nil {
 		fail(w, 500, err)
 		return
 	}
-	for _, c := range creds {
-		if c.Kind == "app" || c.Kind == "ticket" {
-			if err = s.Engine.Store.Delete("credential", c.ID); err != nil {
-				fail(w, 500, err)
-				return
-			}
-		}
+	s.Engine.apps.retirePrivate()
+	s.setCookie(w, s.sessionCookieName(), "", -1)
+	if s.devSession != "" {
+		setDevCookie(w, "", -1)
 	}
+	respond(w, 200, map[string]bool{"ok": true})
+}
+
+// Password changes and global sign-out invalidate issued web/API credentials
+// and unclaimed device approvals in the same transaction. Authorized SSH keys
+// are managed separately by the fleet owner.
+func (s *Server) accountSecurity(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOwner(w, r) {
+		return
+	}
+	var in struct {
+		Password    string `json:"current_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	change := r.URL.Path == "/api/v1/password"
+	if change && (len(in.NewPassword) < 12 || len(in.NewPassword) > 72) {
+		fail(w, 400, errors.New("new password must contain 12–72 bytes"))
+		return
+	}
+	if !s.allowPasswordCheck(r) {
+		w.Header().Set("Retry-After", "10")
+		fail(w, 429, errors.New("too many password checks; retry shortly"))
+		return
+	}
+	var hash string
+	if len(in.Password) > 72 || s.Engine.Store.Get("settings", "password", &hash) != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
+		fail(w, 403, errors.New("current password is incorrect"))
+		return
+	}
+	newHash := ""
+	if change {
+		b, err := bcrypt.GenerateFromPassword([]byte(in.NewPassword), bcrypt.DefaultCost)
+		if err != nil {
+			fail(w, 500, err)
+			return
+		}
+		newHash = string(b)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.requireOwner(w, r) {
+		return
+	}
+	raw, marker := newRetryMarker()
+	if err := s.Engine.Store.resetSessions(hash, newHash, marker); err != nil {
+		fail(w, 409, err)
+		return
+	}
+	// Only the freshly verified browser owns a retry slot after the reset.
+	s.nextOwnerRetry = time.Time{}
+	s.setCookie(w, s.sessionCookieName()+"_retry", raw, int(retryCookieTTL/time.Second))
+	s.Engine.apps.retirePrivate()
 	s.setCookie(w, s.sessionCookieName(), "", -1)
 	if s.devSession != "" {
 		setDevCookie(w, "", -1)
@@ -420,6 +555,11 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, v)
 }
 func (s *Server) addKey(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.requireOwner(w, r) {
+		return
+	}
 	var k Key
 	if !decode(w, r, &k) {
 		return
@@ -432,6 +572,11 @@ func (s *Server) addKey(w http.ResponseWriter, r *http.Request) {
 	respond(w, 201, k)
 }
 func (s *Server) deleteKey(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.requireOwner(w, r) {
+		return
+	}
 	if err := s.Engine.DeleteKey(r.PathValue("id")); err != nil {
 		fail(w, 500, err)
 		return
@@ -454,6 +599,11 @@ func (s *Server) tokens(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, out)
 }
 func (s *Server) addToken(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.requireOwner(w, r) {
+		return
+	}
 	var in struct {
 		Name string `json:"name"`
 	}
@@ -468,6 +618,11 @@ func (s *Server) addToken(w http.ResponseWriter, r *http.Request) {
 	respond(w, 201, map[string]string{"id": c.ID, "token": raw})
 }
 func (s *Server) deleteToken(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.requireOwner(w, r) {
+		return
+	}
 	var c Credential
 	if s.Engine.Store.Get("credential", r.PathValue("id"), &c) != nil || c.Kind != "token" {
 		fail(w, 404, errors.New("token not found"))
@@ -489,76 +644,57 @@ func (s *Server) appForHost(host string) (VM, bool) {
 		return v, false
 	}
 	err := s.Engine.Store.Get("vm", name, &v)
-	return v, err == nil && v.ID != "" && v.Visibility != "disabled"
+	return v, err == nil && v.ID != "" && v.Desired != "deleted" && v.Visibility != "disabled"
 }
 
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
+	if !privateAppOriginAllowed(r, s.Engine.Config.Dashboard()) {
+		fail(w, 403, errors.New("open the app in a browser tab"))
+		return
+	}
 	host := r.URL.Query().Get("host")
 	v, ok := s.appForHost(host)
 	if !ok {
 		fail(w, 400, errors.New("invalid app destination"))
 		return
 	}
-	if !s.admin(r) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ownerSession(r) {
 		http.Redirect(w, r, "/?return_to="+url.QueryEscape(host), http.StatusSeeOther)
 		return
 	}
-	raw, _, err := s.issue("ticket", "login", host+"/"+v.ID, time.Minute)
+	challenge := r.URL.Query().Get("challenge")
+	if v.Visibility != "private" || !validBrowserNonce(challenge) {
+		// After an owner login, start a fresh handoff on the validated app host.
+		http.Redirect(w, r, s.Engine.Config.appURL(v.Name).String(), http.StatusSeeOther)
+		return
+	}
+	raw, _, err := s.issue("ticket", "login", host+"/"+v.ID+"/"+challenge, time.Minute)
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	target := s.Engine.Config.appURL(v.Name)
-	target.Path = "/_one/callback"
-	target.RawQuery = "ticket=" + raw
-	http.Redirect(w, r, target.String(), http.StatusSeeOther)
+	app := s.Engine.Config.appURL(v.Name).String()
+	nonce := randomToken()
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; connect-src "+app+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	_ = appHandoffPage.Execute(w, struct{ Nonce, App, Ticket string }{nonce, app, raw})
 }
 func (s *Server) guest(w http.ResponseWriter, r *http.Request) {
 	c := s.Engine.Config
 	host := r.Host
-	v, ok := s.appForHost(host)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
 	if r.URL.Path == "/_one/callback" {
-		w.Header().Set("Cache-Control", "no-store")
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		ticket, ok := s.credential(r.URL.Query().Get("ticket"), "ticket", host+"/"+v.ID)
-		if !ok {
-			fail(w, 401, errors.New("invalid or expired login ticket"))
-			return
-		}
-		if err := s.Engine.Store.Delete("credential", ticket.ID); err != nil {
-			fail(w, 500, err)
-			return
-		}
-		raw, _, err := s.issue("app", "app session", host+"/"+v.ID, 24*time.Hour)
-		if err != nil {
-			fail(w, 500, err)
-			return
-		}
-		s.setCookie(w, s.appCookieName(), raw, 86400)
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		s.redeemAppTicket(w, r)
 		return
 	}
-	if v.Visibility != "public" {
-		w.Header().Set("Cache-Control", "private, no-store")
-		cookie, err := r.Cookie(s.appCookieName())
-		ok := false
-		if err == nil {
-			_, ok = s.credential(cookie.Value, "app", host+"/"+v.ID)
-		}
-		if !ok {
-			http.Redirect(w, r, c.Dashboard()+"/api/v1/authorize?host="+url.QueryEscape(host), http.StatusSeeOther)
-			return
-		}
-	}
-	if v.State != "running" {
-		fail(w, 503, errors.New("VM is not running"))
+	v, r, release := s.beginAppRequest(w, r)
+	if release == nil {
 		return
 	}
+	defer release()
 	if c.Demo {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -570,12 +706,19 @@ func (s *Server) guest(w http.ResponseWriter, r *http.Request) {
 	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(v.IP, fmt.Sprint(v.Port))}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = guestTransport
-	if v.Visibility != "public" {
-		proxy.ModifyResponse = func(res *http.Response) error {
-			// Keep private guest content out of shared caches.
+	proxy.ModifyResponse = func(res *http.Response) error {
+		if v.Visibility != "public" {
 			res.Header.Del("Cache-Control")
-			return nil // ServeHTTP already set private, no-store on the writer.
 		}
+		cookies := res.Header.Values("Set-Cookie")
+		res.Header.Del("Set-Cookie")
+		for _, raw := range cookies {
+			name, _, _ := strings.Cut(raw, "=")
+			if !gatewayCookie(strings.TrimSpace(name)) {
+				res.Header.Add("Set-Cookie", raw)
+			}
+		}
+		return nil
 	}
 	original := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -587,7 +730,7 @@ func (s *Server) guest(w http.ResponseWriter, r *http.Request) {
 		cookies := req.Cookies()
 		req.Header.Del("Cookie")
 		for _, cookie := range cookies {
-			if cookie.Name != devCookieName && cookie.Name != "one_session" && cookie.Name != "one_app" && cookie.Name != "__Host-one_session" && cookie.Name != "__Host-one_app" {
+			if !gatewayCookie(cookie.Name) {
 				req.AddCookie(cookie)
 			}
 		}
@@ -614,6 +757,9 @@ func (s *Server) TLSAllowed(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(403)
 }
 func (s *Server) Bootstrap() (string, string, error) {
+	return s.bootstrap("")
+}
+func (s *Server) bootstrap(keyID string) (string, string, error) {
 	var password string
 	setup := ""
 	if err := s.Engine.Store.Get("settings", "password", &password); errors.Is(err, sql.ErrNoRows) {
@@ -623,7 +769,7 @@ func (s *Server) Bootstrap() (string, string, error) {
 			return "", "", e
 		}
 	}
-	token, _, err := s.issue("token", "installation CLI", "", 365*24*time.Hour)
+	token, _, err := s.issueForKey("token", "installation CLI", "", 365*24*time.Hour, keyID)
 	return setup, token, err
 }
 func Serve(ctx context.Context, c Config) error {
@@ -679,6 +825,10 @@ func Serve(ctx context.Context, c Config) error {
 		}
 		if _, err = fs.Stat(os.DirFS(c.Assets), "index.html"); err != nil {
 			return fmt.Errorf("dashboard index missing: %w", err)
+		}
+		s.staticHashes, err = staticScriptHashes(c.Assets)
+		if err != nil {
+			return fmt.Errorf("loading dashboard script policies: %w", err)
 		}
 	}
 
