@@ -44,13 +44,15 @@ One currently trusts a single fleet owner. Shared credential names are fleet-wid
 
 ## API
 
-All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error":"actionable message"}` with a non-2xx status. Fleet operations accept `Authorization: Bearer TOKEN` or a dashboard browser session. Browser cookies are not a CLI credential. The single owner password authorizes dashboard sessions and browser approval of CLI devices; CLI credentials are derived sessions, not a separate identity provider.
+All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error":"actionable message"}` with a non-2xx status. Fleet operations accept `Authorization: Bearer TOKEN` or a dashboard browser session. Browser cookies are not a CLI credential. A verified owner password and second factor authorize dashboard sessions and browser approval of CLI devices.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/session` | Session status, demo mode, setup requirement |
-| POST | `/setup` | `{token,password}`; one-time administrator setup |
-| POST | `/login` | `{password}`; issue browser session |
+| POST | `/setup` | Begin owner enrollment using the claim token and password |
+| POST | `/login` | Verify the password and start a five-minute second-factor challenge |
+| POST | `/mfa/{method}/{step}` | Begin or finish TOTP or WebAuthn verification, or finish a recovery-code check. Only a verified claim or login issues a browser session |
+| POST | `/factors` | Open enrollment for another factor using the owner browser session and current password |
 | POST | `/logout` | Revoke current browser and app sessions |
 | POST | `/password` | Owner session and `{current_password,new_password}`. Change password and revoke all issued sessions, tokens and pending device approvals |
 | POST | `/logout-all` | Owner session and `{current_password}`. Revoke the same credentials while keeping the current password |
@@ -120,7 +122,7 @@ Machines can be created before any device is registered, but SSH is unavailable 
 
 ## Single-owner device authentication
 
-The owner password is the only interactive login identity. Browser sessions, CLI device credentials, and advanced automation tokens all authorize that same owner. There are no team roles, external OAuth providers, or invitations in this model. Private guest applications reuse the owner's login through the existing host-bound ticket flow.
+The single owner signs in with a password and a second factor. Passkey assertions require user verification and the configured dashboard origin. The fleet keyring encrypts TOTP seeds. One persists the last accepted time step and stores only digests of the single-use recovery codes. Browser sessions, CLI device credentials, and advanced automation tokens all authorize that same owner. There are no team roles, external OAuth providers, or invitations in this model. Private guest applications reuse the owner's login through the existing host-bound ticket flow.
 
 The CLI sends a device name and optional SSH public key to `/device/start`. One returns a 256-bit polling secret, a human-readable confirmation code and the dashboard’s fixed `/device/` URL. The codes expire after ten minutes and the database stores their hashes. The owner enters the code printed in their own terminal. The review shows the self-reported device name, source IP, request age, optional key fingerprint and access being granted. This step reduces approval-link phishing. Someone who persuades the owner to enter a supplied code can still obtain approval.
 

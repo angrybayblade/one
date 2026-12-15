@@ -68,7 +68,7 @@ One installs Incus by default. Incus is the software that boots KVM virtual mach
 
 The command detects the server architecture, uploads the matching local release bundle over SSH, verifies its checksums, installs the selected runtime and Caddy, configures the guest network and firewall isolation, creates DNS records, starts persistent services, waits for trusted dashboard HTTPS, creates the VM, waits for guest cloud-init, and verifies its HTTPS endpoint. The first image download can take several minutes. The CLI asks permission once to register an existing public key or generate a dedicated key for this computer.
 
-The installer prints a setup credential that is valid for 24 hours. Use it to set the owner password, then use these endpoints.
+Open the private **Owner claim URL** printed by the installer within 24 hours. Include the full fragment after `#`. Create and confirm the owner password, then choose either an authenticator app or a passkey. For an authenticator, scan the QR code and enter the six-digit code. For a passkey, confirm the browser’s device prompt. Save the eight recovery codes offline before continuing to Machines.
 
 - Open the dashboard at `https://one.vm.example.com`.
 - Open the first VM’s app at `https://sandbox.vm.example.com`.
@@ -87,7 +87,7 @@ one up worker --cpu 2 --memory 4GiB --disk 30GiB
 one ssh worker
 ```
 
-One has a single owner account. Sign in to the dashboard with the owner password; no external identity provider is required. To enroll a second workstation, run the following command on it.
+One has a single owner account. Sign in with the owner password and one enrolled factor. A single-use recovery code can substitute for the second factor. Add a backup passkey or configure an authenticator in **Settings → Account security → Set up a factor**. To enroll a second workstation, run the following command on it.
 
 ```sh
 one login --endpoint https://one.vm.example.com
@@ -137,12 +137,12 @@ Earlier versions did not record which device created independent tokens or enrol
 
 For a new Incus fleet, optionally export `ONE_INCUS_IMAGE_FINGERPRINT` on the workstation before installation. Supply the full 64-character lowercase SHA-256 fingerprint of a Debian trixie **cloud VM** image for your host architecture that you have independently approved. The installer asks the image remote for that fingerprint and stores it on the managed profile. Without this setting, the first VM creation resolves the upstream Debian alias once and pins its fingerprint for future VMs. To inspect the pin on the host, run `sudo incus profile get metal-fleet user.one.image`. Existing VMs keep their disks. Pinned base images require deliberate maintenance to receive new image builds.
 
-If administrator setup expires before completion, run the following over your existing server SSH access to issue a new setup credential.
+If the first claim expires, or you upgrade a dashboard that previously used only a password, SSH into the host and run the following command. Open the new claim URL. On upgrade, enter the existing owner password before enrolling a factor.
 
 ```sh
-sudo /opt/one/current/one bootstrap --config /etc/one/config.json
+sudo /opt/one/current/one claim --config /etc/one/config.json
 ```
 
-This also issues a new CLI token; old CLI tokens remain valid until revoked through Settings. Once the administrator password is configured, bootstrap does not reset it.
+Reissuing a claim invalidates earlier claim links. After enrollment, use a saved recovery code and your password if you lose your authenticator. Back up the fleet database and the fleet encryption key together for disaster recovery. The encrypted authenticator seed requires that key.
 
 Before depending on a deployment, verify a guest boot, its public hostname, TLS, and recovery after a host reboot. [Real-host acceptance](ACCEPTANCE.md)

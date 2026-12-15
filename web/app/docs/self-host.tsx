@@ -67,19 +67,25 @@ export const selfHost: Guide = {
         <Commands where="Workstation · One checkout">{'one up sandbox --host root@203.0.113.10 --domain vm.example.com'}</Commands>
         <p><code>sandbox</code> names the new VM. One installs Incus, the software that runs VMs on this host, sets up networking and HTTPS, and boots the guest. The first image download can take several minutes. <Link href="/docs/providers/">VM runtime choices</Link> · <Link href="/docs/networking/https/">How an app gets HTTPS</Link></p>
         <h3>Respond to the installer</h3>
-        <p>First, check the displayed SSH public-key path and fingerprint. Enter <code>y</code> to register this workstation through the host’s SSH connection. The private key stays on your workstation. When the installer prints the administrator setup credential, save it for the next step.</p>
+        <p>First, check the displayed SSH public-key path and fingerprint. Enter <code>y</code> to register this workstation through the host’s SSH connection. The private key stays on your workstation. Open the private owner claim URL printed by the installer in your browser.</p>
       </>,
-      expect: "The CLI prints the SSH command, the private app URL and the dashboard URL. Keep the setup credential for your first browser sign-in.",
+      expect: "The CLI prints the SSH command, the private app URL and the dashboard URL. Use the owner claim URL for first-time browser setup.",
       trouble: <>For “release bundle not found”, return to the directory containing <code>dist/</code>. For a DNS rejection, <Link href="/docs/cloudflare/verify/">check the token and zone</Link>. For a timeout after DNS succeeds, <Link href="/docs/networking/https/">check HTTPS reachability</Link>. Retry with the same VM name, host, domain and runtime.</>,
     },
     {
-      slug: "owner", title: "Set the owner password",
+      slug: "owner", title: "Claim the dashboard",
       content: <>
-        <p>Open the dashboard URL printed by the installer. With the example suffix it is <code>https://one.vm.example.com</code>. Enter the setup credential, choose a password of 12–72 characters and select <strong>Set up One</strong>. Save the password in your password manager.</p>
+        <ol>
+          <li>Open the full owner claim URL from the installer, including the part after <code>#</code>. It expires in 24 hours. One removes the token from the address bar after opening it.</li>
+          <li>Create and confirm your owner password. Use at least 12 characters and at most 72 UTF-8 bytes. Save it in your password manager.</li>
+          <li>Choose <strong>Authenticator app</strong> to scan the QR code or enter the setup key manually. Enter the six-digit code from the app. Alternatively, choose <strong>Use a passkey</strong> and confirm your device’s fingerprint, face or PIN prompt.</li>
+          <li>Save the eight single-use recovery codes somewhere you can access if you lose your device. Select <strong>I’ve saved my codes</strong> to enter the dashboard.</li>
+        </ol>
+        <p>Future sign-ins require your password and one enrolled method. Use a recovery code after your password if your second factor is unavailable. In <strong>Settings → Account security → Set up a factor</strong>, confirm your password to add another passkey or link an authenticator.</p>
         <p>Installation already saved a CLI profile on your workstation. A profile remembers which dashboard to contact and how to authenticate. To use another computer later, follow <Link href="/docs/machines/device/">Connect from another computer</Link>.</p>
       </>,
       expect: "Your browser shows the Machines page and your first machine. Use the same signed-in browser to open its private app.",
-      trouble: <>An unused setup credential expires after 24 hours. On the server, run <code>sudo /opt/one/current/one bootstrap --config /etc/one/config.json</code> for a fresh credential. Keep the printed tokens private.</>,
+      trouble: <>If your claim expired, SSH into the host and run <code>sudo /opt/one/current/one claim</code>. Open the new URL. On an upgrade from password-only sign-in, use this same command and enter your existing password. If authenticator codes fail, enable automatic time on your device and try the next code.</>,
     },
     {
       slug: "connect", title: "Check SSH and HTTPS",

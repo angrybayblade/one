@@ -238,6 +238,7 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 		return p, e
 	}
 	var result struct {
+		ClaimURL string `json:"claim_url"`
 		Setup    string `json:"setup_token"`
 		Token    string `json:"token"`
 		Endpoint string `json:"endpoint"`
@@ -249,8 +250,11 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	if e = saveProfile(p); e != nil {
 		return p, e
 	}
-	if result.Setup != "" {
-		fmt.Fprintln(log, "Administrator setup credential (valid 24h):", result.Setup)
+	if result.ClaimURL == "" {
+		result.ClaimURL = claimURL(result.Endpoint, result.Setup)
+	}
+	if result.ClaimURL != "" {
+		fmt.Fprintln(log, "Owner claim URL (valid 24h):", result.ClaimURL)
 	}
 	fmt.Fprintln(log, "Waiting for DNS propagation and trusted HTTPS…")
 	job, cancel := context.WithTimeout(ctx, 10*time.Minute)

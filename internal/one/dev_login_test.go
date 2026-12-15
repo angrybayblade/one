@@ -16,7 +16,7 @@ func TestLocalDevelopmentLogin(t *testing.T) {
 	e.Config.DevUI, e.Config.DevLogin = ui.URL, true
 	s := NewServer(e)
 	request := func(method, path string) *http.Request {
-		r := httptest.NewRequest(method, e.Config.Dashboard()+path, nil)
+		r := httptest.NewRequest(method, e.Config.browserDashboard()+path, nil)
 		r.RemoteAddr = "127.0.0.1:5000"
 		return r
 	}
@@ -59,7 +59,7 @@ func TestLocalDevelopmentLogin(t *testing.T) {
 	if serve(s, logout).StatusCode != 403 {
 		t.Fatal("development cookie skipped the origin check")
 	}
-	logout.Header.Set("Origin", e.Config.Dashboard())
+	logout.Header.Set("Origin", e.Config.browserDashboard())
 	res = serve(s, logout)
 	cleared := false
 	for _, c := range res.Cookies() {

@@ -72,6 +72,7 @@ case "$1" in
                 dist/one-dev login --endpoint "$endpoint" --skip-ssh-key
         fi
         ;;
+    claim) remote 'sudo /opt/one/current/one claim --config /etc/one/config.json' ;;
     stop) exec limactl stop "$name" ;;
-    *) echo 'Expected boot, prepare, tunnel, login or stop.' >&2; exit 2 ;;
+    *) echo 'Expected boot, prepare, tunnel, login, claim or stop.' >&2; exit 2 ;;
 esac

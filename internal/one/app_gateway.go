@@ -96,7 +96,7 @@ func (s *Server) beginAppRequest(w http.ResponseWriter, r *http.Request) (VM, *h
 				nonce = previous.Value
 			}
 			s.setHandoffCookie(w, s.nonceCookieName(), nonce, 600)
-			target := s.Engine.Config.Dashboard() + "/api/v1/authorize?" + url.Values{"host": {r.Host}, "challenge": {digest(nonce)}}.Encode()
+			target := s.Engine.Config.browserDashboard() + "/api/v1/authorize?" + url.Values{"host": {r.Host}, "challenge": {digest(nonce)}}.Encode()
 			http.Redirect(w, r, target, http.StatusSeeOther)
 			return VM{}, nil, nil
 		}
@@ -134,14 +134,14 @@ func validBrowserNonce(value string) bool {
 
 func gatewayCookie(name string) bool {
 	switch strings.TrimPrefix(strings.ToLower(name), "__host-") {
-	case "one_session", "one_session_retry", "one_app", "one_app_nonce", devCookieName:
+	case "one_session", "one_session_retry", "one_session_mfa", "one_app", "one_app_nonce", devCookieName:
 		return true
 	}
 	return false
 }
 
 // The dashboard and VM names are same-site on installed hosts. Loopback
-// previews use an IP for the dashboard and a .localhost name for the app.
+// previews use separate .localhost origins for the dashboard and the app.
 func (s *Server) setHandoffCookie(w http.ResponseWriter, name, value string, maxAge int) {
 	if !s.Engine.Config.localGateway() {
 		s.setCookie(w, name, value, maxAge)
@@ -178,7 +178,7 @@ func (s *Server) redeemAppTicket(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, errors.New("a dashboard handoff is required"))
 		return
 	}
-	dashboard := s.Engine.Config.Dashboard()
+	dashboard := s.Engine.Config.browserDashboard()
 	if origins := r.Header.Values("Origin"); len(origins) != 1 || origins[0] != dashboard {
 		fail(w, 403, errors.New("invalid handoff origin"))
 		return

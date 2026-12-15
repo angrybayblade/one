@@ -84,6 +84,13 @@ func OpenStore(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("opening encrypted egress storage: %w", err)
 	}
+	// On upgrade, retire credentials derived from the old password-only browser login.
+	if _, err := db.Exec(`DELETE FROM records WHERE kind='credential' AND json_extract(data,'$.kind') IN ('session','app','ticket')
+		AND EXISTS(SELECT 1 FROM records WHERE kind='settings' AND id='password')
+		AND NOT EXISTS(SELECT 1 FROM records WHERE kind='settings' AND id='owner-factors')`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return store, nil
 }
 func (s *Store) Close() error { return s.db.Close() }

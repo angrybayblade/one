@@ -3,7 +3,9 @@ package one
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +25,10 @@ type deviceStartResult struct {
 
 func startTestDevice(t *testing.T, e *Engine, s *Server) deviceStartResult {
 	t.Helper()
-	e.Store.Put("settings", "password", "owner-configured")
+	var password string
+	if err := e.Store.Get("settings", "password", &password); errors.Is(err, sql.ErrNoRows) {
+		e.Store.Put("settings", "password", "owner-configured")
+	}
 	w := req(s, "POST", "/api/v1/device/start", e.Config.Listen, "", map[string]string{"name": "laptop", "public_key": testPublicKey(t)})
 	if w.Code != 201 {
 		t.Fatalf("device start: %d %s", w.Code, w.Body.String())

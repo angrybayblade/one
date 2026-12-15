@@ -11,6 +11,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { OwnerAuth, type OwnerSession as Session } from "./owner-auth";
 import { api } from "./api";
 import { Modal } from "./console-modal";
 import { SharedCredentialsPanel } from "./shared-credentials-panel";
@@ -138,7 +139,6 @@ type Host = {
     free_disk_gib: number;
   };
 };
-type Session = { authenticated: boolean; needs_setup: boolean; password_configured?: boolean; demo: boolean };
 type Tab = "machines" | "network" | "activity" | "settings";
 const size = (m: number) =>
   m >= 1024 ? `${Number((m / 1024).toFixed(1))} GiB` : `${m} MiB`;
@@ -584,7 +584,7 @@ function networkPath(name: string) {
   return `/network/?machine=${encodeURIComponent(name)}`;
 }
 
-export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
+export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine" | "device"; claimPage?: boolean }) {
   const fleet = useContext(FleetContext);
   if (!fleet) throw new Error("Console route requires the fleet layout");
   const {
@@ -731,130 +731,27 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
         )}
       </main>
     );
-  if (!session.authenticated)
+  if (!session.authenticated || claimPage)
     return (
       <main className="auth-shell">
-        <div className="auth-art">
-          <Link className="brand" href="/machines/">
-            <LogoMark />
-            one
-            <span className="wordmark-dot">.</span>
-          </Link>
-          <div>
-            <span className="eyebrow">YOUR METAL. YOUR RULES.</span>
-            <h1>
-              A little cloud.
-              <br />
-              All your own.
-            </h1>
-            <p>
-              Persistent computers for the things
-              <br />
-              you want to put into the world.
-            </p>
-            <div className="auth-diagram">
-              <Server size={40} />
-              <span />
-              <Box size={28} />
-              <Box size={28} />
-              <Box size={28} />
-            </div>
-          </div>
-          <small>Open source. Self hosted. Yours.</small>
-        </div>
-        <section className="auth-form" data-steel="graphite">
-          <div className="mobile-brand brand">
-            <LogoMark />
-            one.
-          </div>
-          <span className="eyebrow">WELCOME TO ONE</span>
-          <h2>
-            {session.needs_setup
-              ? "Make yourself at home."
-              : "Good to have you back."}
-          </h2>
-          <p>
-            {session.needs_setup
-              ? "Set up the administrator account for your personal cloud."
-              : "Sign in to your personal cloud."}
-          </p>
-          <form
-            onSubmit={(e) =>
-              runForm(e, async (data) => {
-                await api(
-                  session.needs_setup ? "/setup" : "/login",
-                  "POST",
-                  session.needs_setup
-                    ? {
-                        token: data.get("token"),
-                        password: data.get("password"),
-                      }
-                    : { password: data.get("password") },
-                );
-                const returnTo = new URLSearchParams(
-                  window.location.search,
-                ).get("return_to");
-                if (returnTo) {
-                  window.location.href =
-                    "/api/v1/authorize?host=" + encodeURIComponent(returnTo);
-                  return;
-                }
-                setSession(await api<Session>("/session"));
-              })
-            }
-          >
-            {session.needs_setup && (
-              <label>
-                Setup credential
-                <input
-                  name="token"
-                  type="password"
-                  required
-                  autoComplete="off"
-                  placeholder="Printed by one up or one serve"
-                />
-              </label>
-            )}
-            <label>
-              {session.needs_setup ? "Create password" : "Password"}
-              <input
-                name="password"
-                type="password"
-                required
-                minLength={session.needs_setup ? 12 : 1}
-                maxLength={72}
-                autoComplete={
-                  session.needs_setup ? "new-password" : "current-password"
-                }
-                placeholder={
-                  session.needs_setup
-                    ? "At least 12 characters"
-                    : "Enter your password"
-                }
-              />
-            </label>
-            {error && (
-              <div className="alert error" role="alert">
-                {error}
-              </div>
-            )}
-            <Button kind="silver" className="wide" disabled={submitting}>
-              {submitting ? <Loader2 size={16} className="spin" /> : null}
-              {session.needs_setup ? "Set up One" : "Sign in"}
-              <ArrowRight size={16} />
-            </Button>
-          </form>
-          {session.demo && (
-            <p className="demo-note">
-              Demo environment · VM operations are simulated.
-              <br />
-              Use the setup credential printed in your terminal.
-            </p>
-          )}
+        <SteelPanel className="auth-form">
+          <header className="auth-header">
+            <Link className="brand" href="/machines/" aria-label="One home">
+              <LogoMark />
+              one<span className="wordmark-dot">.</span>
+            </Link>
+            <code>{window.location.host}</code>
+          </header>
+          <OwnerAuth session={session} claimPage={claimPage} onDone={async () => {
+            const returnTo = new URLSearchParams(window.location.search).get("return_to");
+            if (returnTo) { window.location.assign("/api/v1/authorize?host=" + encodeURIComponent(returnTo)); return; }
+            setSession(await api<Session>("/session"));
+            if (claimPage) router.replace("/machines/");
+          }} />
           <Link className="auth-foot" href="/docs/">
             <BookOpen size={14} /> Setup and sign-in guides
           </Link>
-        </section>
+        </SteelPanel>
       </main>
     );
   if (tab === "device")
@@ -1766,8 +1663,9 @@ export function ConsoleScreen({ tab }: { tab: Tab | "machine" | "device" }) {
               </SteelPanel>
               {host && <SharedCredentialsPanel guestGrants={!!host.credential_egress} onNotice={setNotice} />}
               {session.password_configured && (
-                <SteelPanel className="fleet-panel" label="Account security">
+                <SteelPanel className="fleet-panel account-security" label="Account security">
                   <div className="fleet-heading"><h2><ShieldCheck size={17} />Account security</h2></div>
+                  <OwnerAuth session={session} manage onDone={async () => setSession(await api<Session>("/session"))} />
                   <p className="section-description">Both actions sign out all browsers and revoke CLI and API tokens. Manage SSH keys separately above.</p>
                   <form className="settings-form account-form" onSubmit={e => {
                     const button = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement;

@@ -12,7 +12,7 @@ const devCookieName = "one_dev_session"
 // The development owner is available only on a direct loopback connection to
 // the dashboard. Guest origins and reverse-proxied requests use normal auth.
 func (s *Server) localDevLogin(r *http.Request) bool {
-	if s.devSession == "" || r.Host != s.Engine.Config.Listen {
+	if s.devSession == "" || (r.Host != s.Engine.Config.Listen && "http://"+r.Host != s.Engine.Config.browserDashboard()) {
 		return false
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

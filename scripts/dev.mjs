@@ -144,6 +144,13 @@ try {
   if (provider === "firecracker") {
     await run("sh", [firecracker, "login", String(port)]);
     await writeFile(providerFile, "firecracker\n", { mode: 0o600 });
+    if (process.env.ONE_DEV_LOGIN === "0") {
+      const session = await fetch(`http://127.0.0.1:${port}/api/v1/session`).then(response => response.json());
+      if (session.needs_setup) {
+        console.log("Open this private URL to claim the local dashboard:");
+        await run("sh", [firecracker, "claim"]);
+      }
+    }
     console.log("Firecracker is ready. CLI profile: .one/firecracker/profile.json");
   }
   console.log(

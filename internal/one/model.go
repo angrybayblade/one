@@ -148,6 +148,18 @@ func (c Config) Dashboard() string {
 	}
 	return "https://one." + c.Domain
 }
+
+// Keep the loopback IP endpoint for CLI profiles. WebAuthn requires a DNS
+// relying-party ID; "one" is reserved and can never be a guest machine name.
+func (c Config) browserDashboard() string {
+	// The host-side claim command reads the Firecracker development config
+	// without the frontend address supplied to the running service.
+	if c.Demo || (c.Provider == "firecracker" && c.Domain == "localhost" && strings.HasPrefix(c.Listen, "127.0.0.1:")) {
+		_, port, _ := net.SplitHostPort(c.Listen)
+		return "http://" + net.JoinHostPort("one.localhost", port)
+	}
+	return c.Dashboard()
+}
 func (c Config) appURL(name string) *url.URL {
 	if c.localGateway() {
 		_, port, _ := net.SplitHostPort(c.Listen)

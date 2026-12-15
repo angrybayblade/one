@@ -44,7 +44,7 @@ After the create, restart, stop, resize, start and delete checks, review `sudo j
 
 ## Single-owner CLI sign-in
 
-- Run `one login --endpoint ...` with `ONE_TOKEN` unset. Verify the browser opens a blank code field and requires the owner password. Enter the terminal code, check the source IP and request age, and compare the displayed fingerprint with the terminal before approving. Repeat with `--no-browser` from a headless workstation.
+- Run `one login --endpoint ...` with `ONE_TOKEN` unset. Verify the browser opens a blank code field and requires the owner password and second factor when signed out. Enter the terminal code, check the source IP and request age, and compare the displayed fingerprint with the terminal before approving. Repeat with `--no-browser` from a headless workstation.
 - Deny a request and verify neither a local private key nor a usable CLI profile is created. Test an expired request, double polling, cross-origin approval, and a second API token attempting approval without a browser session.
 - Approve, verify the CLI can list/create machines, remove that device's key in Settings, and verify fresh CLI API calls are immediately unauthorized. Verify guest SSH revocation separately after its access sync finishes.
 

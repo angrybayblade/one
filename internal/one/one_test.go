@@ -253,7 +253,7 @@ func dashboardTicket(t *testing.T, page *httptest.ResponseRecorder) string {
 }
 func redeem(s *Server, host, ticket string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("POST", "http://"+host+"/_one/callback", strings.NewReader(url.Values{"ticket": {ticket}}.Encode()))
-	r.Header.Set("Origin", s.Engine.Config.Dashboard())
+	r.Header.Set("Origin", s.Engine.Config.browserDashboard())
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	for _, c := range cookies {
 		r.AddCookie(c)
@@ -269,13 +269,10 @@ func TestSetupAndPrivateAppHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := e.Config.Listen
-	w := req(s, "POST", "/api/v1/setup", host, "", map[string]string{"token": setup, "password": "correct horse battery"})
-	if w.Code != 200 {
-		t.Fatal(w.Body.String())
-	}
+	w, _ := enrollTestOwner(t, s, setup, "correct horse battery")
 	cookies := w.Result().Cookies()
-	if len(cookies) != 2 {
-		t.Fatal("session or browser retry cookie missing")
+	if !s.ownerSession(requestWithCookies(cookies)) {
+		t.Fatal("verified owner session missing")
 	}
 	if w = req(s, "POST", "/api/v1/setup", host, "", map[string]string{"token": setup, "password": "correct horse battery"}); w.Code != 409 {
 		t.Fatal("setup reused")

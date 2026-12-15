@@ -17,7 +17,7 @@ For a compiled preview, use `make demo`; installed servers continue serving the 
 
 `make install` builds and installs the current native CLI to `~/.local/bin/one` without building the dashboard. `make dev`, `make build`, and `make release` also refresh the local CLI. Set `ONE_BIN_DIR` to use another install directory; ensure it is on PATH. The local install replaces the executable atomically and preserves your profile and state.
 
-With the regular login flow, use the setup credential printed in the terminal to create your administrator password on first use. Demo state persists in `.one/`. The demo simulates VM runtime, networking, and DNS and uses the same API, SQLite store, admission checks, and operation queue as the installed version.
+With the regular login flow, open the printed claim URL, create a password, enroll a passkey or authenticator app, and save the recovery codes. The local browser uses `one.localhost` for passkeys. Existing IP-based CLI profiles still work. For the local Firecracker host, run `sh scripts/dev-firecracker.sh claim` to print a fresh URL before enrollment. Demo state persists in `.one/`. The demo simulates VM runtime, networking, and DNS and uses the same API, SQLite store, admission checks, and operation queue as the installed version.
 
 To try the CLI, sign in to the dashboard and approve your computer when the browser opens.
 

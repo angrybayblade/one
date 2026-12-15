@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 func TestInstallationIdentityBoundary(t *testing.T) {
@@ -49,17 +47,15 @@ func TestOwnerAccountSecurity(t *testing.T) {
 	for _, route := range []string{"logout-all", "password"} {
 		t.Run(route, func(t *testing.T) {
 			e, s, token := fixture(t)
-			d := startTestDevice(t, e, s)
-			approveTestDevice(t, e, s, d, true)
 			const password = "original-owner-password"
 			const next = "replacement-owner-password"
-			hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+			claim, _, err := s.Bootstrap()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := e.Store.Put("settings", "password", string(hash)); err != nil {
-				t.Fatal(err)
-			}
+			enrollTestOwner(t, s, claim, password)
+			d := startTestDevice(t, e, s)
+			approveTestDevice(t, e, s, d, true)
 			cookie := ownerCookie(t, s)
 			input := map[string]string{"current_password": "wrong"}
 			if route == "password" {

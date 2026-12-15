@@ -13,7 +13,7 @@ export async function api<T>(
   });
   const data = await r.json();
   if (!r.ok) {
-    if (r.status === 401 && path !== "/login" && path !== "/setup")
+    if (r.status === 401 && path !== "/login" && path !== "/setup" && !path.startsWith("/mfa/"))
       window.dispatchEvent(new Event("one-session-expired"));
     throw new Error(data.error || "Request failed");
   }

@@ -1,9 +1,20 @@
 import { test, expect } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { createHmac, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+
+// Compute the same six-digit code as an independent authenticator app.
+function authenticatorCode(secret: string, offset = 0) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bits = Array.from(secret, c => alphabet.indexOf(c).toString(2).padStart(5, "0")).join("");
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map(b => parseInt(b, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + offset));
+  const mac = createHmac("sha1", key).update(counter).digest();
+  return String((mac.readUInt32BE(mac[mac.length - 1] & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
 
 let server: ChildProcess;
 let output = "";
@@ -50,21 +61,37 @@ test("owner can create, resize, publish, manage credentials and delete machines"
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: "Make yourself at home." }),
-  ).toBeVisible();
-  await page.screenshot({ path: resolve("../dist/one-login.png") });
-  const setup = output.match(/Setup credential: ([a-f0-9]+)/)?.[1];
-  expect(setup).toBeTruthy();
-  await page.getByLabel("Setup credential").fill(setup!);
+  const client = await page.context().newCDPSession(page);
+  await client.send("WebAuthn.enable");
+  await client.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
+    isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+  const claimURL = output.match(/Owner claim URL: (http:\/\/[^\s]+)/)?.[1];
+  if (!claimURL) throw Error("Missing owner claim URL");
+  await page.goto(claimURL);
   await page.getByLabel("Create password").fill("one-browser-test-password");
-  await page.getByRole("button", { name: "Set up One", exact: true }).click();
+  await expect(page).toHaveURL(/\/claim\/$/);
+  await page.getByLabel("Confirm password").fill("one-browser-test-password");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Set up a second factor" })).toBeVisible();
+  await page.getByRole("button", { name: "Use a passkey" }).click();
+  await expect(page.getByRole("heading", { name: "Save your recovery codes" })).toBeVisible();
+  const recoveryCode = await page.getByRole("list", { name: "Recovery codes" }).locator("code").first().innerText();
+  await page.getByRole("button", { name: "I’ve saved my codes" }).click();
   await expect(page.getByRole("heading", { name: "Machines." })).toBeVisible();
   await expect(page).toHaveURL(/\/machines\/$/);
   // Navigation remains addressable, including reload and browser history.
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/$/);
+  await page.getByRole("button", { name: "Set up a factor" }).click();
+  await page.getByLabel("Confirm owner password").fill("one-browser-test-password");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Authenticator app", exact: true }).click();
+  const setupKey = await page.getByLabel("Authenticator setup key").innerText();
+  await page.getByLabel("6-digit code").fill(authenticatorCode(setupKey, -1));
+  await page.getByRole("button", { name: "Verify", exact: true }).click();
+  await expect(page.getByText("Authenticator app enrolled · 1 passkey")).toBeVisible();
   await page.reload();
   await expect(page.getByRole("heading", { name: "Settings." })).toBeVisible();
   await page.goBack();
@@ -169,7 +196,7 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   const exchange = await callback;
   expect(exchange.method()).toBe("POST");
   expect(new URL(exchange.url()).search).toBe("");
-  expect(await exchange.headerValue("origin")).toBe("http://127.0.0.1:17080");
+  expect(await exchange.headerValue("origin")).toBe("http://one.localhost:17080");
   const appURL = preview.url();
   await preview.close();
   const freshBrowser = await page.context().browser()!.newContext();
@@ -178,6 +205,9 @@ test("owner can create, resize, publish, manage credentials and delete machines"
     await freshPage.goto(appURL);
     await freshPage.getByLabel("Password", { exact: true }).fill("one-browser-test-password");
     await freshPage.getByRole("button", { name: "Sign in", exact: true }).click();
+    await freshPage.getByRole("button", { name: "Recovery code", exact: true }).click();
+    await freshPage.getByLabel("Single-use recovery code").fill(recoveryCode);
+    await freshPage.getByRole("button", { name: "Verify", exact: true }).click();
     await expect(freshPage).toHaveURL(appURL);
     await expect(freshPage.getByRole("heading", { name: "dev-box" })).toBeVisible();
   } finally {
@@ -355,12 +385,13 @@ test("owner can create, resize, publish, manage credentials and delete machines"
     await page.context().clearCookies();
     await page.goto(approvalURL);
     await expect(
-      page.getByRole("heading", { name: "Good to have you back." }),
+      page.getByRole("heading", { name: "Sign in to One" }),
     ).toBeVisible();
     await page
       .getByLabel("Password", { exact: true })
       .fill("one-browser-test-password");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByRole("button", { name: "Use a passkey" }).click();
     await expect(
       page.getByRole("heading", { name: "Connect your computer." }),
     ).toBeVisible();
@@ -456,21 +487,25 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   await expect(page.getByRole("heading", { name: "Machine not found" })).toBeVisible();
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Good to have you back." }),
+    page.getByRole("heading", { name: "Sign in to One" }),
   ).toBeVisible();
   await page.getByLabel("Password", { exact: true }).fill("one-browser-test-password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "Authenticator app", exact: true }).click();
+  await page.getByLabel("6-digit code").fill(authenticatorCode(setupKey));
+  await page.getByRole("button", { name: "Verify", exact: true }).click();
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await page.getByLabel("Current password", { exact: true }).fill("one-browser-test-password");
   await page.getByLabel("New password", { exact: true }).fill("one-browser-new-password");
   await page.getByRole("button", { name: "Change password", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Good to have you back." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to One" })).toBeVisible();
   await page.getByLabel("Password", { exact: true }).fill("one-browser-new-password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "Use a passkey" }).click();
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await page.getByLabel("Current password", { exact: true }).fill("one-browser-new-password");
   await page.getByRole("button", { name: "Sign out everywhere", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Good to have you back." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to One" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

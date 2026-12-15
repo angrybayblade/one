@@ -178,6 +178,7 @@ one egress revoke NAME --host HOST | one egress list|sync NAME
 one share NAME --port 8000 --visibility private|public|disabled
 one ssh NAME [-- SSH options or remote command]
 one open NAME [--print]
+one claim --config /etc/one/config.json
 one bootstrap --config /etc/one/config.json
 
 Flags may precede or follow NAME. Default DNS provider: cloudflare (CLOUDFLARE_API_TOKEN).
@@ -212,16 +213,35 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		return dnsSyncCLI(ctx, args[1:])
 	case "serve":
 		return serveCLI(ctx, args[1:], errOut)
-	case "bootstrap":
-		f := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+	case "bootstrap", "claim":
+		f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		path := f.String("config", "/etc/one/config.json", "configuration")
-		keyFile := f.String("key", "", "public key file approved by the installing workstation")
+		var keyFile string
+		if args[0] == "bootstrap" {
+			f.StringVar(&keyFile, "key", "", "public key file approved by the installing workstation")
+		}
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
 		c, e := loadConfig(*path)
 		if e != nil {
 			return e
+		}
+		if args[0] == "claim" {
+			store, err := OpenStore(c.DataDir)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			setup, err := store.issueClaim()
+			if err != nil {
+				return err
+			}
+			if setup == "" {
+				return errors.New("the owner already has a second factor")
+			}
+			_, err = fmt.Fprintln(out, claimURL(c.browserDashboard(), setup))
+			return err
 		}
 		engine, e := openEngine(c)
 		if e != nil {
@@ -230,8 +250,8 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		defer engine.Store.Close()
 		s := NewServer(engine)
 		var keyID string
-		if *keyFile != "" {
-			public, err := readPublicKey(*keyFile)
+		if keyFile != "" {
+			public, err := readPublicKey(keyFile)
 			if err != nil {
 				return err
 			}
@@ -245,7 +265,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		if e != nil {
 			return e
 		}
-		return json.NewEncoder(out).Encode(map[string]string{"setup_token": setup, "token": token, "endpoint": c.Dashboard()})
+		return json.NewEncoder(out).Encode(map[string]string{"claim_url": claimURL(c.browserDashboard(), setup), "setup_token": setup, "token": token, "endpoint": c.Dashboard()})
 	case "login":
 		f := flag.NewFlagSet("login", flag.ContinueOnError)
 		endpoint := f.String("endpoint", "", "dashboard HTTPS URL")

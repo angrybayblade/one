@@ -18,6 +18,8 @@ Choose the guide that matches what you want to try.
 
 Once One is running, open **One documentation** in the console footer, or **Setup and sign-in guides** on the sign-in page. The guides are available before owner setup at `/docs/` on your dashboard. Each step has a command or console action, its expected result, and troubleshooting. [Open local guides](http://127.0.0.1:7080/docs/)
 
+On first install, open the private owner claim link printed by `one up`. Set a password, enroll an authenticator app or passkey, and save the single-use recovery codes. [Owner setup and upgrades](docs/DEPLOYMENT.md)
+
 ## Try it locally
 
 Install Go 1.26 or later, Node.js 24 or later with npm, and Make. From a terminal run the following.

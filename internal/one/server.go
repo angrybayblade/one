@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -34,10 +35,12 @@ type Server struct {
 	loginBudget    []time.Time
 	nextSlowLogin  time.Time
 	nextOwnerRetry time.Time
+	flows          map[string]*factorFlow
+	otpChecks      []time.Time
 }
 
 func NewServer(e *Engine) *Server {
-	s := &Server{Engine: e, egressWake: make(chan struct{}, 1), attempts: map[string][]time.Time{}}
+	s := &Server{Engine: e, egressWake: make(chan struct{}, 1), attempts: map[string][]time.Time{}, flows: map[string]*factorFlow{}}
 	if e.Config.DevLogin {
 		if _, err := developmentTarget(e.Config); err == nil {
 			s.devSession = randomToken()
@@ -52,6 +55,8 @@ func NewServer(e *Engine) *Server {
 	m.HandleFunc("GET /api/v1/session", s.session)
 	m.HandleFunc("POST /api/v1/setup", s.setup)
 	m.HandleFunc("POST /api/v1/login", s.login)
+	m.HandleFunc("POST /api/v1/mfa/{method}/{step}", s.factor)
+	m.HandleFunc("POST /api/v1/factors", s.addFactor)
 	m.HandleFunc("POST /api/v1/logout", s.logout)
 	m.HandleFunc("POST /api/v1/logout-all", s.accountSecurity)
 	m.HandleFunc("POST /api/v1/password", s.accountSecurity)
@@ -171,7 +176,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := s.Engine.Config
 	expected := "one." + c.Domain
 	if c.localGateway() {
-		expected = c.Listen
+		expected = strings.TrimPrefix(c.browserDashboard(), "http://")
+		if r.Host == c.Listen {
+			if r.Method == "GET" && r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "document" {
+				http.Redirect(w, r, c.browserDashboard()+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+				return
+			}
+			expected = c.Listen
+		}
 	}
 	if r.Host != expected {
 		s.guest(w, r)
@@ -192,17 +204,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if c.DevUI != "" && !strings.HasPrefix(r.URL.Path, "/api/") {
 		// Next.js dev tooling needs eval and its same-origin HMR websocket.
 		// This applies only to an explicitly enabled loopback development frontend.
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws://"+c.Listen+"; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws://"+r.Host+"; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
+		origin := c.Dashboard()
+		if c.localGateway() {
+			origin = "http://" + expected
+		}
+		browserAuth := r.URL.Path == "/api/v1/setup" || r.URL.Path == "/api/v1/login" || strings.HasPrefix(r.URL.Path, "/api/v1/mfa/")
+		if browserAuth && (r.Header.Get("Origin") != origin || r.Header.Get("Authorization") != "") {
+			fail(w, 403, errors.New("use the dashboard to sign in"))
+			return
+		}
 		// Bearer clients are exempt from browser-origin checks; cookie clients are not.
 		if r.Method != "GET" && r.Method != "HEAD" && !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-			if r.Header.Get("Origin") != c.Dashboard() && !(deviceTransport(r.URL.Path) && r.Header.Get("Origin") == "" && r.Header.Get("Sec-Fetch-Site") == "") {
+			if r.Header.Get("Origin") != origin && !(deviceTransport(r.URL.Path) && r.Header.Get("Origin") == "" && r.Header.Get("Sec-Fetch-Site") == "") {
 				fail(w, 403, errors.New("invalid request origin"))
 				return
 			}
 		}
-		public := deviceTransport(r.URL.Path) || r.URL.Path == "/api/v1/session" || r.URL.Path == "/api/v1/setup" || r.URL.Path == "/api/v1/login" || r.URL.Path == "/api/v1/authorize"
+		public := deviceTransport(r.URL.Path) || browserAuth || r.URL.Path == "/api/v1/session" || r.URL.Path == "/api/v1/authorize"
 		if !public && !s.admin(r) {
 			fail(w, 401, errors.New("authentication required"))
 			return
@@ -213,7 +234,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	var password string
 	err := s.Engine.Store.Get("settings", "password", &password)
-	respond(w, 200, map[string]any{"authenticated": s.admin(r), "password_configured": err == nil, "needs_setup": errors.Is(err, sql.ErrNoRows) && !s.devOwner(r), "demo": s.Engine.Config.Demo})
+	owner, factorErr := s.factors()
+	if (err != nil && !errors.Is(err, sql.ErrNoRows)) || (factorErr != nil && !errors.Is(factorErr, sql.ErrNoRows)) {
+		fail(w, 500, errors.New("could not load owner settings"))
+		return
+	}
+	state := map[string]any{"claim_available": errors.Is(factorErr, sql.ErrNoRows), "authenticated": s.admin(r), "password_configured": err == nil, "needs_setup": errors.Is(factorErr, sql.ErrNoRows) && !s.devOwner(r), "demo": s.Engine.Config.Demo}
+	if s.ownerSession(r) {
+		state["totp"] = owner.Seed != ""
+		state["passkeys"] = len(owner.Passkeys)
+	}
+	respond(w, 200, state)
 }
 func (s *Server) clientIP(r *http.Request) string {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -271,30 +302,46 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var current string
-	if err := s.Engine.Store.Get("settings", "password", &current); !errors.Is(err, sql.ErrNoRows) {
-		fail(w, 409, errors.New("administrator already configured"))
+	if _, err := s.factors(); !errors.Is(err, sql.ErrNoRows) {
+		fail(w, 409, errors.New("owner already configured"))
 		return
 	}
 	cred, ok := s.credential(in.Token, "setup", "")
 	if !ok {
-		fail(w, 401, errors.New("invalid or expired setup credential"))
+		fail(w, 401, errors.New("invalid or expired claim link"))
 		return
 	}
-	if len(in.Password) < 12 || len(in.Password) > 72 {
-		fail(w, 400, errors.New("password must contain 12–72 bytes"))
+	var current string
+	switch err := s.Engine.Store.Get("settings", "password", &current); {
+	case errors.Is(err, sql.ErrNoRows):
+		if !validNewPassword(in.Password) {
+			fail(w, 400, errors.New("use at least 12 characters and at most 72 UTF-8 bytes"))
+			return
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+		if err != nil {
+			fail(w, 500, err)
+			return
+		}
+		current = string(hash)
+	case err != nil:
+		fail(w, 500, errors.New("could not load owner settings"))
 		return
+	default:
+		if len(in.Password) > 72 || bcrypt.CompareHashAndPassword([]byte(current), []byte(in.Password)) != nil {
+			fail(w, 401, errors.New("incorrect owner password"))
+			return
+		}
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-	if err == nil {
-		err = s.Engine.Store.Put("settings", "password", string(hash))
-	}
-	if err != nil {
-		fail(w, 500, err)
-		return
-	}
-	s.Engine.Store.Delete("credential", cred.ID)
-	s.startSession(w, r)
+	s.beginFactorFlow(w, r, factorFlow{mode: "claim", passwordHash: current, claim: cred}, ownerFactors{})
+}
+
+func validNewPassword(password string) bool {
+	return len(password) <= 72 && utf8.RuneCountInString(password) >= 12
+}
+
+func (s *Server) passwordMatches(password string, hash *string) bool {
+	return len(password) <= 72 && s.Engine.Store.Get("settings", "password", hash) == nil && bcrypt.CompareHashAndPassword([]byte(*hash), []byte(password)) == nil
 }
 
 // Cap password verification across source IPs. A separate, slower slot lets
@@ -340,7 +387,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var hash string
-	if len(in.Password) > 72 || s.Engine.Store.Get("settings", "password", &hash) != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
+	if !s.passwordMatches(in.Password, &hash) {
 		fail(w, 401, errors.New("invalid credentials"))
 		return
 	}
@@ -351,17 +398,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, errors.New("credentials changed; sign in again"))
 		return
 	}
-	s.startSession(w, r)
-}
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
-	raw, _, err := s.issue("session", "browser", "", 24*time.Hour)
+	owner, err := s.factors()
 	if err != nil {
-		fail(w, 500, err)
+		fail(w, 409, errors.New("use the host claim link to enroll your first second factor"))
 		return
 	}
-	s.ensureRetryCookie(w, r)
-	s.setCookie(w, s.sessionCookieName(), raw, 86400)
-	respond(w, 200, map[string]bool{"ok": true})
+	s.beginFactorFlow(w, r, factorFlow{mode: "login", passwordHash: hash}, owner)
 }
 
 const retryCookieTTL = 30 * 24 * time.Hour
@@ -419,8 +461,8 @@ func (s *Server) accountSecurity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	change := r.URL.Path == "/api/v1/password"
-	if change && (len(in.NewPassword) < 12 || len(in.NewPassword) > 72) {
-		fail(w, 400, errors.New("new password must contain 12–72 bytes"))
+	if change && !validNewPassword(in.NewPassword) {
+		fail(w, 400, errors.New("use at least 12 characters and at most 72 UTF-8 bytes"))
 		return
 	}
 	if !s.allowPasswordCheck(r) {
@@ -429,7 +471,7 @@ func (s *Server) accountSecurity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var hash string
-	if len(in.Password) > 72 || s.Engine.Store.Get("settings", "password", &hash) != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
+	if !s.passwordMatches(in.Password, &hash) {
 		fail(w, 403, errors.New("current password is incorrect"))
 		return
 	}
@@ -452,6 +494,7 @@ func (s *Server) accountSecurity(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, err)
 		return
 	}
+	clear(s.flows)
 	// Only the freshly verified browser owns a retry slot after the reset.
 	s.nextOwnerRetry = time.Time{}
 	s.setCookie(w, s.sessionCookieName()+"_retry", raw, int(retryCookieTTL/time.Second))
@@ -760,14 +803,9 @@ func (s *Server) Bootstrap() (string, string, error) {
 	return s.bootstrap("")
 }
 func (s *Server) bootstrap(keyID string) (string, string, error) {
-	var password string
-	setup := ""
-	if err := s.Engine.Store.Get("settings", "password", &password); errors.Is(err, sql.ErrNoRows) {
-		var e error
-		setup, _, e = s.issue("setup", "initial setup", "", 24*time.Hour)
-		if e != nil {
-			return "", "", e
-		}
+	setup, err := s.Engine.Store.issueClaim()
+	if err != nil {
+		return "", "", err
 	}
 	token, _, err := s.issueForKey("token", "installation CLI", "", 365*24*time.Hour, keyID)
 	return setup, token, err
@@ -810,13 +848,12 @@ func Serve(ctx context.Context, c Config) error {
 	}
 	s := NewServer(engine)
 	if c.Demo {
-		var hash string
-		if errors.Is(store.Get("settings", "password", &hash), sql.ErrNoRows) {
+		if _, err := s.factors(); errors.Is(err, sql.ErrNoRows) {
 			setup, token, err := s.Bootstrap()
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Setup credential: %s\nCLI token: %s\n", setup, token)
+			fmt.Printf("Owner claim URL: %s\nCLI token: %s\n", claimURL(c.browserDashboard(), setup), token)
 		}
 	}
 	if c.DevUI == "" {

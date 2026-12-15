@@ -163,7 +163,7 @@ func TestReturningOwnerHasReservedPasswordCheck(t *testing.T) {
 				return nil
 			}
 			password := "initial-fixture-password"
-			signedIn := post("setup", map[string]string{"password": password, "token": setup})
+			signedIn, _ := enrollTestOwner(t, s, setup, password)
 			oldMarker := retryCookie(signedIn)
 
 			// Both public budgets are exhausted before the owner resets the account.
