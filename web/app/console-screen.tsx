@@ -11,6 +11,8 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { MaterialControls, MaterialPlate, StatusBadge } from "../design-system/material";
+import material from "../design-system/material.module.css";
 import { OwnerAuth, type OwnerSession as Session } from "./owner-auth";
 import { api } from "./api";
 import { Modal } from "./console-modal";
@@ -39,7 +41,6 @@ import {
   MemoryStick,
   ArrowLeft,
   Network,
-  Palette,
   Plus,
   RefreshCw,
   Search,
@@ -53,7 +54,7 @@ import {
 
 import {
   AppDesignSystem,
-  AppearanceControl,
+  useAppearance,
   Button,
   Copy,
   LogoMark,
@@ -62,6 +63,7 @@ import {
 import {
   PageHeading,
   ResourceStrip,
+  SectionHead,
   StatusLight,
   SteelPanel,
 } from "../design-system/composition";
@@ -139,6 +141,7 @@ type Host = {
     free_disk_gib: number;
   };
 };
+
 type Tab = "machines" | "network" | "activity" | "settings";
 const size = (m: number) =>
   m >= 1024 ? `${Number((m / 1024).toFixed(1))} GiB` : `${m} MiB`;
@@ -585,6 +588,8 @@ function networkPath(name: string) {
 }
 
 export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine" | "device"; claimPage?: boolean }) {
+  const appearance = useAppearance();
+  const leadMaterial = appearance.settings.finish === "mixed" ? "silver" : "graphite";
   const fleet = useContext(FleetContext);
   if (!fleet) throw new Error("Console route requires the fleet layout");
   const {
@@ -773,7 +778,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
         Skip to content
       </a>
       <div className="workspace-main">
-        <header className="topbar" data-steel="graphite">
+        <header className="topbar" data-steel={appearance.settings.finish === "mixed" ? undefined : "graphite"}>
           <Link className="brand" href="/machines/" aria-label="One home">
             <LogoMark />
             <span>
@@ -885,10 +890,20 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                     ? "LOCAL WORKSPACE"
                     : "PERSONAL CLOUD"
               }
-              qualifier={host?.provider_label.toUpperCase()}
+              qualifier={tab === "settings" ? undefined : host?.provider_label.toUpperCase()}
               title={views[tab].title}
               description={views[tab].description}
             >
+              {tab === "settings" && host && (
+                <StatusBadge
+                  title={connectionError || host.error ? "Host needs attention" : "Host connected"}
+                  error={!!(connectionError || host.error)}
+                  version={host.version}
+                >
+                  {vms.length} {vms.length === 1 ? "machine" : "machines"} ·{" "}
+                  {vms.filter((vm) => vm.state === "running").length} running
+                </StatusBadge>
+              )}
               {tab === "machines" && (
                 <Button kind="silver" onClick={() => setCreating(true)}>
                   <Plus size={15} /> Create machine
@@ -898,13 +913,13 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
           )}
           {tab === "machines" && (
             <div className="fleet-layout">
-              <SteelPanel label="Host capacity" className="host-capacity">
+              <SteelPanel surface={leadMaterial} label="Host capacity" className="host-capacity">
                 <div className="plate-heading">
                   <h2>
                     <Cpu size={15} />
                     Host capacity
                   </h2>
-                  <span>Reserved capacity excluded</span>
+                  <span title="Excludes the resources reserved for the host">Allocated / usable</span>
                 </div>
                 <ResourceStrip
                   metrics={(
@@ -914,7 +929,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                         key: "memory_mib",
                         name: "Memory",
                         icon: MemoryStick,
-                        unit: "",
+                        unit: "MiB",
                       },
                       {
                         key: "disk_gib",
@@ -924,25 +939,25 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                       },
                     ] as const
                   ).map(({ key, name, icon, unit }) => {
-                    const format = key === "memory_mib" ? size : String;
                     const total =
                       cap && Math.max(0, cap.total[key] - cap.reserved[key]);
                     const used = cap?.allocated[key];
+                    const inGiB = key === "memory_mib" && total !== undefined && total >= 1024;
+                    const format = (value?: number) => {
+                      if (value === undefined) return "—";
+                      return inGiB ? String(Number((value / 1024).toFixed(1))) : String(value);
+                    };
                     return {
                       name,
                       icon,
-                      unit,
-                      value: used === undefined ? "—" : format(used),
-                      max: total === undefined ? "—" : format(total),
+                      unit: inGiB ? "GiB" : unit,
+                      value: format(used),
+                      max: format(total),
                       percent:
                         total && used !== undefined ? (used * 100) / total : 0,
                     };
                   })}
                 />
-                <div className="capacity-foot">
-                  <span className="meter-key" />
-                  Allocated to machines
-                </div>
               </SteelPanel>
               <SteelPanel label="Host connection" className="host-connection">
                 <div className="plate-heading">
@@ -979,31 +994,20 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                     <dd>{host?.public_ip || "—"}</dd>
                   </div>
                   <div>
-                    <dt>Controller version</dt>
+                    <dt>Controller</dt>
                     <dd>{host?.version || "—"}</dd>
                   </div>
                 </dl>
               </SteelPanel>
               <SteelPanel label="Machine inventory" className="fleet-panel">
-                <div className="fleet-heading">
-                  <div>
-                    <h2>Machine inventory</h2>
-                    <small>
+                <div className="fleet-toolbar">
+                  <div className="inventory-title">
+                    <h2><Box size={16} />Machine inventory</h2>
+                    <span>
                       {vms.length} total ·{" "}
                       {vms.filter((v) => v.state === "running").length} running
-                    </small>
+                    </span>
                   </div>
-                  <button
-                    className="text-button"
-                    disabled={refreshing}
-                    aria-label="Refresh fleet"
-                    onClick={() => void load()}
-                  >
-                    <RefreshCw size={14} className={refreshing ? "spin" : ""} />
-                    {refreshing ? "Refreshing…" : "Refresh"}
-                  </button>
-                </div>
-                <div className="fleet-toolbar">
                   <div className="search">
                     <Search size={16} />
                     <input
@@ -1044,6 +1048,15 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                     <option value="stopped">Stopped</option>
                     <option value="error">Error</option>
                   </select>
+                  <button
+                    className="icon-button"
+                    disabled={refreshing}
+                    aria-label="Refresh fleet"
+                    title={refreshing ? "Refreshing…" : "Refresh fleet"}
+                    onClick={() => void load()}
+                  >
+                    <RefreshCw size={15} className={refreshing ? "spin" : ""} />
+                  </button>
                 </div>
                 <div className="table-scroll">
                   <table>
@@ -1169,12 +1182,6 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                         Clear filters
                       </Button>
                     )}
-                    {!vms.length && !connectionError && (
-                      <Button kind="silver" onClick={() => setCreating(true)}>
-                        <Plus size={16} />
-                        Create your first machine
-                      </Button>
-                    )}
                   </div>
                 ) : null}
                 <footer className="table-footer">
@@ -1207,6 +1214,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
             <div className="machine-page">
               <SteelPanel
                 className="detail-panel"
+                surface={leadMaterial}
                 label="Machine configuration"
               >
                 <div className="section-heading">
@@ -1354,7 +1362,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
           )}
           {tab === "network" && (
             <>
-              <SteelPanel className="routing-summary" label="App routing">
+              <SteelPanel surface={leadMaterial} className="routing-summary" label="App routing">
                 <div className="fleet-heading">
                   <h2><Globe2 size={16} />App routing</h2>
                   <span className="pill"><ShieldCheck size={14} />
@@ -1374,7 +1382,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
               </SteelPanel>
               <SteelPanel className="fleet-panel">
                 <div className="fleet-heading">
-                  <h2>App routes</h2>
+                  <h2><Network size={16} />App routes</h2>
                   <span className="muted small">Bind your app to 0.0.0.0</span>
                 </div>
                 {!vms.length && (
@@ -1418,10 +1426,10 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
           )}
           {tab === "activity" && (
             <SteelPanel className="fleet-panel">
-              <div className="fleet-heading">
-                <h2>Operation history</h2>
+              <header className="fleet-heading" data-steel={leadMaterial === "silver" ? "silver" : undefined}>
+                <h2><Layers3 size={16} />Operation history</h2>
                 <span className="muted small">Persisted across restarts</span>
-              </div>
+              </header>
               {!ops.length && (
                 <div className="empty">
                   <Layers3 size={20} />
@@ -1454,26 +1462,36 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
           )}
           {tab === "settings" && (
             <div className="settings-grid">
-              <SteelPanel className="fleet-heading appearance-setting">
-                <h2>
-                  <Palette size={17} />
-                  Appearance
-                </h2>
-                <AppearanceControl />
-              </SteelPanel>
-              <SteelPanel className="fleet-panel">
-                <div className="fleet-heading">
-                  <h2>
-                    <KeyRound size={17} />
-                    SSH access
-                  </h2>
+              <section className={material.foundation} aria-label="Installation and appearance">
+                <div className="installation">
+                  <div className="installation-heading">
+                    <h2><Server size={14} />Installation</h2>
+                    <span>{host?.provider_label.toUpperCase()}</span>
+                  </div>
+                  <MaterialPlate
+                    title={window.location.hostname}
+                    label="ONE /"
+                    detail="DASHBOARD"
+                    left={<>DOMAIN / {host?.domain || "—"}</>}
+                    right={<>PUBLIC IPv4 / {host?.public_ip || "—"}</>}
+                  />
+                  <div className="installation-foot">
+                    <span>License · Apache-2.0</span>
+                    <Link href="/docs/">One documentation <ArrowUpRight size={12} /></Link>
+                  </div>
                 </div>
-                <p className="section-description">
-                  Approved keys apply to every machine. Revocations apply to running machines now and stopped machines on next start. Existing sessions stay open.
-                </p>
-                <div className="settings-form cli-onboarding">
+                <MaterialControls title="Appearance" {...appearance} />
+              </section>
+              {host?.error && <div className="alert error">{host.error}</div>}
+              <SteelPanel className="fleet-panel" label="SSH access">
+                <SectionHead
+                  number="01"
+                  title="SSH access"
+                  note={`${keys.length} approved ${keys.length === 1 ? "key" : "keys"}`}
+                />
+                <div className="cli-onboarding">
                   <div>
-                    <strong>Connect this computer</strong>
+                    <h3>Connect this computer</h3>
                     <p className="muted small">Run this command, then enter its code in your browser. One registers your public key and creates a local key if needed.</p>
                   </div>
                   <div className="code-copy">
@@ -1516,7 +1534,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                   </div>
                 ))}
                 {vms.length > 0 && (
-                  <div className="access-status-list">
+                  <div className="access-status-list" data-single={vms.length === 1}>
                     <strong className="field-label">FLEET ACCESS</strong>
                     {vms.map((vm) => (
                       <div
@@ -1540,6 +1558,9 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                     ))}
                   </div>
                 )}
+                <p className="section-description key-policy">
+                  Keys apply to every machine. Revoking a key blocks new connections now or at next start for stopped machines. Existing sessions stay open.
+                </p>
                 <details className="manual-key">
                   <summary>Add a public key manually</summary>
                   <form
@@ -1582,16 +1603,45 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                   </form>
                 </details>
               </SteelPanel>
-              <SteelPanel className="fleet-panel">
-                <div className="fleet-heading">
-                  <h2>
-                    <Terminal size={17} />
-                    API tokens
-                  </h2>
+              <SteelPanel className="fleet-panel" label="API tokens">
+                <SectionHead
+                  number="02"
+                  title="API tokens"
+                  note={`${tokens.length} ${tokens.length === 1 ? "token" : "tokens"}`}
+                />
+                <div className="token-setup">
+                  <p>Tokens can manage machines and outbound credentials. Only the owner dashboard can issue tokens or approve SSH keys. Each token appears once. Revocation takes effect immediately.</p>
+                  <form
+                    className="token-form"
+                    onSubmit={(e) => {
+                      const form = e.currentTarget;
+                      runForm(e, async (data) => {
+                        const t = await api<{ token: string }>(
+                          "/tokens",
+                          "POST",
+                          { name: data.get("name") },
+                        );
+                        setNewToken(t.token);
+                        form.reset();
+                        await load();
+                      });
+                    }}
+                  >
+                    <label>
+                      Token name
+                      <input
+                        name="name"
+                        required
+                        maxLength={100}
+                        placeholder="Local CLI"
+                      />
+                    </label>
+                    <Button disabled={submitting}>
+                      <Plus size={15} />
+                      Create token
+                    </Button>
+                  </form>
                 </div>
-                <p className="section-description">
-                  Tokens manage machines and outbound credentials. Only the owner dashboard can issue tokens or approve SSH keys. Each value is shown once. Revoking a token blocks future requests immediately.
-                </p>
                 {newToken && (
                   <div className="token-reveal">
                     <strong>Copy your token now</strong>
@@ -1630,41 +1680,11 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                     </button>
                   </div>
                 ))}
-                <form
-                  className="settings-form token-form"
-                  onSubmit={(e) => {
-                    const form = e.currentTarget;
-                    runForm(e, async (data) => {
-                      const t = await api<{ token: string }>(
-                        "/tokens",
-                        "POST",
-                        { name: data.get("name") },
-                      );
-                      setNewToken(t.token);
-                      form.reset();
-                      await load();
-                    });
-                  }}
-                >
-                  <label>
-                    Token name
-                    <input
-                      name="name"
-                      required
-                      maxLength={100}
-                      placeholder="Local CLI"
-                    />
-                  </label>
-                  <Button kind="dark" disabled={submitting}>
-                    <Plus size={15} />
-                    Create token
-                  </Button>
-                </form>
               </SteelPanel>
               {host && <SharedCredentialsPanel guestGrants={!!host.credential_egress} onNotice={setNotice} />}
               {session.password_configured && (
                 <SteelPanel className="fleet-panel account-security" label="Account security">
-                  <div className="fleet-heading"><h2><ShieldCheck size={17} />Account security</h2></div>
+                  <SectionHead number={host ? "04" : "03"} title="Account security" note="Owner" />
                   <OwnerAuth session={session} manage onDone={async () => setSession(await api<Session>("/session"))} />
                   <p className="section-description">Both actions sign out all browsers and revoke CLI and API tokens. Manage SSH keys separately above.</p>
                   <form className="settings-form account-form" onSubmit={e => {
@@ -1688,35 +1708,14 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                   </form>
                 </SteelPanel>
               )}
-              <SteelPanel className="installation">
-                <span className="field-label">
-                  <Server size={15} />
-                  INSTALLATION
-                </span>
-                <div>
-                  <span>Domain</span>
-                  <code>{host?.domain}</code>
-                </div>
-                <div>
-                  <span>Public IPv4</span>
-                  <code>{host?.public_ip}</code>
-                </div>
-                <div>
-                  <span>Runtime</span>
-                  <code>{host?.provider_label || "—"}</code>
-                </div>
-                <div>
-                  <span>License</span>
-                  <code>Apache-2.0</code>
-                </div>
-                {host?.error && <div className="alert error">{host.error}</div>}
-              </SteelPanel>
             </div>
           )}
           <footer className="content-footer">
-            <Link href="/docs/">
-              One documentation <ArrowUpRight size={12} />
-            </Link>
+            {tab !== "settings" && (
+              <Link href="/docs/">
+                One documentation <ArrowUpRight size={12} />
+              </Link>
+            )}
             <Link href="/design/">
               Design system <ArrowUpRight size={12} />
             </Link>

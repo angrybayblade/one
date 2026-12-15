@@ -257,6 +257,35 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   await settingsLink.click();
   await appearance.getByRole("button", { name: "Mixed", exact: true }).click();
   await expect(page.locator(".one-app")).toHaveAttribute("data-finish", "mixed");
+  const installation = page.getByRole("region", { name: "Installation and appearance" });
+  await expect(installation.locator('[data-steel="silver"] > canvas[data-steel-canvas]')).toBeVisible();
+  await expect(installation.getByRole("complementary", { name: "Appearance" })).toHaveAttribute("data-steel", "graphite");
+  // Compare the same band of brushed graphite on panels of different heights.
+  // Averaging across the grain excludes text, controls and the edge bevel.
+  const graphiteTone = (name: string) =>
+    page.getByRole("region", { name, exact: true })
+      .locator(":scope > canvas[data-steel-canvas]")
+      .evaluate((canvas: HTMLCanvasElement) => {
+        const scale = canvas.height / canvas.clientHeight;
+        const pixels = canvas.getContext("2d")!
+          .getImageData(20, 80 * scale, canvas.width - 40, 24 * scale).data;
+        let sum = 0;
+        for (let i = 0; i < pixels.length; i += 4) sum += pixels[i + 1];
+        return sum / (pixels.length / 4);
+      });
+  await expect.poll(async () => {
+    const [ssh, tokens] = await Promise.all([graphiteTone("SSH access"), graphiteTone("API tokens")]);
+    return Math.abs(ssh - tokens);
+  }).toBeLessThan(0.75);
+  await installation.getByLabel("Roughness").fill("0.62");
+  await installation.getByLabel("Brush depth").fill("1.1");
+  await page.reload();
+  await expect(installation.getByLabel("Roughness")).toHaveValue("0.62");
+  await expect(installation.getByLabel("Brush depth")).toHaveValue("1.1");
+  await installation.getByRole("button", { name: "Reset material controls" }).click();
+  await expect(installation.getByLabel("Roughness")).toHaveValue("0.48");
+  await expect(installation.getByLabel("Brush depth")).toHaveValue("0.8");
+  await expect(page.locator(".one-app")).toHaveAttribute("data-finish", "silver");
   await appearance.getByRole("button", { name: "Graphite", exact: true }).click();
   await machinesLink.click();
   await expect(page).toHaveURL(/\/machines\/$/);

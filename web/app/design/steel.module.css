@@ -68,51 +68,6 @@
 .lab kbd {
   font-family: var(--mono);
 }
-.lab [data-steel] {
-  position: relative;
-  isolation: isolate;
-  background: linear-gradient(
-    165deg,
-    #23272b 0%,
-    #191d21 45%,
-    #171a1e 68%,
-    #1d2227 100%
-  );
-  background-image:
-    repeating-linear-gradient(
-      0deg,
-      #ffffff03 0,
-      #ffffff03 1px,
-      transparent 1px,
-      transparent 3px
-    ),
-    linear-gradient(165deg, #23272b, #191d21 45%, #171a1e 68%, #1d2227);
-}
-.lab [data-steel="silver"] {
-  background:
-    repeating-linear-gradient(
-      0deg,
-      #ffffff09 0,
-      #ffffff09 1px,
-      #00000005 1px,
-      #00000005 2px
-    ),
-    linear-gradient(160deg, #b7bfc6 0%, #8f98a1 35%, #c4cbd0 60%, #919ba4 100%);
-}
-.lab[data-renderer="webgl"] [data-steel-painted] {
-  background: transparent;
-}
-.lab[data-finish="dark"] .specimen {
-  color: #c5cbd1;
-  text-shadow: 0 1px 0 #0009;
-}
-.lab[data-finish="silver"] .panel,
-.lab[data-finish="silver"] .controls {
-  --face-text: #1d2730;
-  --face-muted: #36424d;
-  --face-dim: #46535f;
-  --rule: #24313e2e;
-}
 .content {
   position: relative;
   z-index: 1;
@@ -199,190 +154,8 @@
   letter-spacing: 1.15px;
   color: #9ba7b3;
 }
-.reviewBadge {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 1px solid #aebdcb1a;
-  padding: 11px 13px;
-  border-radius: 4px;
-  background: #111519;
-}
-.reviewDot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #a5b29c;
-  box-shadow: 0 0 9px #b3ca9230;
-}
-.reviewBadge strong {
-  display: block;
-  font-size: 10px;
-  font-weight: 500;
-  color: #bbc4cc;
-}
-.reviewBadge div > span {
-  display: block;
-  font-size: 10px;
-  color: #9aa8b5;
-  margin-top: 3px;
-}
-.reviewVersion {
-  font: 500 10px var(--mono);
-  color: #9aa8b5;
-  margin-left: 18px;
-  padding: 3px 5px;
-  border: 1px solid #97a8b81c;
-  border-radius: 2px;
-}
-.foundation {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
-  gap: 24px;
-  scroll-margin-top: 20px;
-}
 .specimenArea {
   min-width: 0;
-}
-.sectionHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 42px;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--rule);
-  color: var(--face-text);
-}
-.sectionHead > div {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.sectionHead h2 {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.1px;
-}
-.sectionNumber {
-  font: 500 10px var(--mono);
-  color: var(--face-dim);
-  border: 1px solid var(--rule);
-  border-radius: 2px;
-  width: 20px;
-  height: 17px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.sectionNote {
-  font: 500 10px var(--mono);
-  letter-spacing: 0.8px;
-  color: var(--face-dim);
-  white-space: nowrap;
-}
-.specimenArea > .sectionHead,
-.paletteSection > .sectionHead {
-  padding: 0;
-  min-height: 33px;
-  border: none;
-  margin-bottom: 12px;
-}
-.specimenArea .sectionNumber,
-.paletteSection .sectionNumber {
-  border: none;
-  justify-content: flex-start;
-  width: auto;
-  color: #92a0ac;
-}
-.specimenArea .sectionHead h2,
-.paletteSection .sectionHead h2 {
-  font-size: 12px;
-  color: #9ba7b2;
-  font-weight: 600;
-}
-.specimenArea .sectionNote,
-.paletteSection .sectionNote {
-  color: #8b9aa7;
-}
-.specimen {
-  height: 218px;
-  position: relative;
-  border: 1px solid #c9d5df66;
-  border-radius: 5px;
-  color: #18212a;
-  box-shadow:
-    inset 0 1px #ffffff35,
-    0 1px 3px #0005;
-  text-shadow: none;
-  padding: 25px 30px 21px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-}
-.specimenTop,
-.specimenBottom {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font: 500 10px var(--mono);
-  letter-spacing: 1.2px;
-}
-.specimenTop > span:first-child {
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 2px;
-}
-.specimenTitle {
-  font-size: clamp(25px, 3vw, 37px);
-  font-weight: 600;
-  letter-spacing: -1.3px;
-  margin-top: -3px;
-}
-.specimenBottom {
-  font-size: 10px;
-  letter-spacing: 0.7px;
-}
-.specimenBottom > span:nth-child(2) {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  opacity: 0.75;
-}
-.registrationTL,
-.registrationTR,
-.registrationBL,
-.registrationBR {
-  position: absolute;
-  width: 7px;
-  height: 7px;
-  border-color: currentColor;
-  opacity: 0.36;
-}
-.registrationTL {
-  top: 10px;
-  left: 10px;
-  border-top: 1px solid;
-  border-left: 1px solid;
-}
-.registrationTR {
-  top: 10px;
-  right: 10px;
-  border-top: 1px solid;
-  border-right: 1px solid;
-}
-.registrationBL {
-  bottom: 10px;
-  left: 10px;
-  border-bottom: 1px solid;
-  border-left: 1px solid;
-}
-.registrationBR {
-  bottom: 10px;
-  right: 10px;
-  border-bottom: 1px solid;
-  border-right: 1px solid;
 }
 .materialFoot {
   margin-top: 12px;
@@ -400,85 +173,6 @@
 .smallCross {
   font: 12px var(--mono);
   color: #75828e;
-}
-.controls {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid #c5d3df26;
-  border-radius: 5px;
-  padding: 16px;
-  color: var(--face-text);
-  box-shadow:
-    inset 0 1px #dce8f314,
-    0 1px 2px #0004;
-}
-.controlHead {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 15px;
-}
-.controlHead h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.controlHead svg {
-  color: var(--face-muted);
-}
-.controls .finishSwitch { margin-bottom: 17px; }
-.sliders {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.sliders label {
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--face-muted);
-}
-.sliders label > span {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.sliders output {
-  font: 500 11px var(--mono);
-  color: var(--face-text);
-}
-.lab input[type="range"] {
-  appearance: none;
-  height: 3px;
-  border: none;
-  border-radius: 2px;
-  padding: 0;
-  width: 100%;
-  background: #03070b9c;
-  box-shadow:
-    0 1px 0 #d5e3ee18,
-    inset 0 1px 2px #000;
-  cursor: pointer;
-}
-.lab input[type="range"]::-webkit-slider-thumb {
-  appearance: none;
-  width: 10px;
-  height: 13px;
-  border-radius: 2px;
-  border: 1px solid #a2abb2;
-  background: linear-gradient(100deg, #77828c, #c6ced3 45%, #79858e);
-  box-shadow:
-    inset 0 1px #ffffff70,
-    0 1px 3px #000a;
-}
-.lab input[type="range"]::-moz-range-thumb {
-  width: 10px;
-  height: 13px;
-  border-radius: 2px;
-  border: 1px solid #a2abb2;
-  background: linear-gradient(100deg, #77828c, #c6ced3 45%, #79858e);
 }
 .toggle {
   width: 26px;
@@ -508,28 +202,6 @@
 .toggle[aria-checked="true"] > span {
   transform: translateX(11px);
   background: linear-gradient(140deg, #e7edf1, #a0afbc);
-}
-.renderer {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 11px;
-  color: var(--face-dim);
-  font: 500 10px var(--mono);
-}
-.renderer > span:last-child {
-  margin-left: auto;
-  opacity: 0.6;
-}
-.rendererDot {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: #64717c;
-}
-.rendererLive {
-  background: #a4baa6;
-  box-shadow: 0 0 5px #a4baa61a;
 }
 .paletteSection {
   margin-top: 28px;
@@ -1097,7 +769,7 @@
   white-space: nowrap;
 }
 .table th {
-  background: #080d1229;
+  background: var(--one-table-heading);
   font: 500 10px var(--mono);
   font-weight: 500;
   letter-spacing: 0.7px;
@@ -1604,10 +1276,6 @@
     padding-left: 26px;
     padding-right: 26px;
   }
-  .foundation {
-    grid-template-columns: minmax(0, 1fr) 260px;
-    gap: 20px;
-  }
   .buttonRow {
     gap: 7px;
   }
@@ -1622,10 +1290,6 @@
   }
   .spacingDemo {
     gap: 13px;
-  }
-  .sectionNote {
-    font-size: 10px;
-    letter-spacing: 0.5px;
   }
 }
 @media (max-width: 800px) {
@@ -1652,27 +1316,7 @@
     width: 16px;
     height: 16px;
   }
-  .reviewBadge {
-    padding: 8px 10px;
-  }
-  .reviewBadge div > span,
-  .reviewVersion {
-    display: none;
-  }
-  .foundation {
-    grid-template-columns: minmax(0, 1fr) 235px;
-    gap: 16px;
-  }
-  .specimen {
-    padding: 23px 22px;
-  }
-  .specimenTitle {
-    font-size: 28px;
-  }
-  .specimenBottom > span:nth-child(2) {
-    display: none;
-  }
-  .specimenArea .sectionNote {
+  .finishNote {
     display: none;
   }
   .materialFoot > span:last-child {
@@ -1681,9 +1325,6 @@
   .componentGrid,
   .bottomGrid {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .sectionNote {
-    font-size: 10px;
   }
   .toolNote {
     font-size: 10px;
@@ -1751,37 +1392,6 @@
     gap: 5px;
     letter-spacing: 0.5px;
   }
-  .reviewBadge {
-    padding: 7px;
-    margin-top: 36px;
-    gap: 6px;
-  }
-  .reviewBadge strong {
-    font-size: 10px;
-    white-space: nowrap;
-  }
-  .reviewDot {
-    width: 3px;
-    height: 3px;
-  }
-  .foundation {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 19px;
-  }
-  .specimen {
-    height: 180px;
-    padding: 24px;
-  }
-  .specimenTitle {
-    font-size: 32px;
-  }
-  .specimenBottom > span:nth-child(2) {
-    display: flex;
-    font-size: 10px;
-  }
-  .specimenBottom > span:nth-child(2) svg {
-    width: 12px;
-  }
   .materialFoot {
     font-size: 10px;
   }
@@ -1789,29 +1399,6 @@
     display: flex;
     font-size: 10px;
     gap: 3px;
-  }
-  .controls {
-    padding: 14px;
-  }
-  .controlHead {
-    margin-bottom: 12px;
-  }
-  .controls .finishSwitch {
-    margin-bottom: 15px;
-  }
-  .sliders {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-  }
-  .sliders label {
-    font-size: 10px;
-  }
-  .sliders output {
-    font-size: 10px;
-  }
-  .renderer {
-    margin-top: 10px;
   }
   .paletteSection {
     margin-top: 22px;
@@ -1833,9 +1420,6 @@
   .colorChip > small {
     font-size: 10px;
   }
-  .paletteSection .sectionNote {
-    font-size: 10px;
-  }
   .componentsIntro {
     margin-top: 23px;
     padding-top: 22px;
@@ -1853,19 +1437,6 @@
   .interactionHint svg {
     flex-shrink: 0;
     margin-top: 1px;
-  }
-  .panel .sectionHead {
-    padding: 0 13px;
-  }
-  .sectionHead h2 {
-    font-size: 10px;
-  }
-  .sectionNote {
-    font-size: 10px;
-    letter-spacing: 0.35px;
-  }
-  .sectionHead > div {
-    gap: 7px;
   }
   .panelBody {
     padding: 18px 13px 15px;
@@ -2041,30 +1612,6 @@
   }
 }
 
-.lab:not([data-renderer="webgl"])[data-finish="dark"] [data-steel="silver"] {
-  background:
-    repeating-linear-gradient(
-      0deg,
-      #ffffff03 0,
-      #ffffff03 1px,
-      transparent 1px,
-      transparent 3px
-    ),
-    linear-gradient(165deg, #23272b, #191d21 45%, #171a1e 68%, #1d2227);
-}
-.lab:not([data-renderer="webgl"])[data-finish="silver"]
-  [data-steel="graphite"] {
-  background:
-    repeating-linear-gradient(
-      0deg,
-      #ffffff09 0,
-      #ffffff09 1px,
-      #00000005 1px,
-      #00000005 2px
-    ),
-    linear-gradient(160deg, #c4ccd2, #a2abb4 35%, #cfd6dc 60%, #a5afb8);
-}
-
 /* Keep menus above adjacent component stacking contexts. */
 .panel:has([role="menu"]) {
   z-index: 2;
@@ -2076,29 +1623,11 @@
 }
 
 @media (max-width: 560px) {
-  .sectionHead h2 {
-    font-size: 12px;
-  }
   .formField {
     font-size: 11px !important;
-  }
-  .sectionNote {
-    font-size: 10px;
-    text-align: right;
-    white-space: normal;
-    max-width: 46%;
-    line-height: 1.35;
-  }
-  .specimenArea .sectionNote {
-    display: none;
   }
   .colorLabel {
     flex-wrap: wrap;
     gap: 2px 5px;
   }
-}
-
-.controls > .renderer {
-  margin-top: auto;
-  padding-top: 16px;
 }

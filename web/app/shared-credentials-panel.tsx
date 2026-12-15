@@ -1,9 +1,9 @@
 "use client";
 
-import { KeyRound, Plus, RotateCw, SquareTerminal, Trash2 } from "lucide-react";
+import { Plus, RotateCw, SquareTerminal, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "../design-system/components";
-import { SteelPanel } from "../design-system/composition";
+import { SectionHead, SteelPanel } from "../design-system/composition";
 import { api } from "./api";
 import { Modal } from "./console-modal";
 
@@ -85,17 +85,16 @@ export function SharedCredentialsPanel({ guestGrants, onNotice }: { guestGrants:
   }
 
   return <SteelPanel className="credentials-panel" label="Shared outbound credentials">
-    <div className="credential-heading" ref={heading}>
-      <div>
-        <h2><KeyRound size={16} aria-hidden="true" />Shared outbound credentials</h2>
-        {entries?.length === 0 && <p>No shared credentials yet.</p>}
-        {entries === null && !error && <p role="status">Loading credentials…</p>}
-        {!guestGrants && <p>Machine grants require an Incus, Firecracker, or QEMU host.</p>}
-      </div>
-      <Button disabled={!entries} aria-label="Add credential" onClick={() => edit({ action: "create" })}>
-        <Plus size={14} aria-hidden="true" /><span>Add<span className="credential-add-suffix"> credential</span></span>
-      </Button>
+    <div ref={heading}>
+      <SectionHead number="03" title="Shared outbound credentials">
+        <Button disabled={!entries} aria-label="Add credential" onClick={() => edit({ action: "create" })}>
+          <Plus size={14} aria-hidden="true" /><span>Add<span className="credential-add-suffix"> credential</span></span>
+        </Button>
+      </SectionHead>
     </div>
+    {entries?.length === 0 && <p className="section-description">No shared credentials yet.</p>}
+    {entries === null && !error && <p className="section-description" role="status">Loading credentials…</p>}
+    {!guestGrants && <p className="section-description">Machine grants require an Incus, Firecracker, or QEMU host.</p>}
     {entries && entries.length > 0 && <div className="table-scroll" tabIndex={0} role="region" aria-label="Credential list">
       <table className="credential-table" aria-label="Shared credentials">
         <thead><tr>

@@ -29,12 +29,15 @@ uniform float roughness;
 uniform float grain;
 uniform float silver;
 uniform float radius;
+uniform float reflectionHeight;
 uniform float action;
 uniform float finishLift;
-float hash(float p) { return fract(sin(p * 127.1) * 43758.5453); }
-float noise(float p) {
+float hash(float column, float row) {
+  return fract(sin(dot(vec2(column, row), vec2(127.1, 31.7))) * 43758.5453);
+}
+float noise(float p, float row) {
   float i = floor(p), f = fract(p);
-  return mix(hash(i), hash(i + 1.), f * f * (3. - 2. * f));
+  return mix(hash(i, row), hash(i + 1., row), f * f * (3. - 2. * f));
 }
 float box(vec2 p, vec2 b, float r) {
   vec2 q = abs(p) - b + r;
@@ -46,16 +49,21 @@ void main() {
   float d = box(local - size * .5, size * .5, radius);
   float mask = 1. - smoothstep(-.7, .7, d);
   if (mask < .01) discard;
-  float brush = noise(world.y * 2.2 + sin(world.x * .002) * .25) - .5;
-  brush += (noise(world.y * 7.7) - .5) * .35;
-  float micro = (hash(floor(world.y * 1.8) + floor(world.x * .065) * .002) - .5);
+  // Brush marks taper across the sheet instead of forming full-width scanlines.
+  float row = floor(world.y * 2.);
+  float brush = noise(world.x * .012, row) - .5;
+  float micro = noise(world.x * .16, row + 97.) - .5;
   float edge = 1. - smoothstep(0., 1., -d);
   float top = 1. - smoothstep(0., 5., local.y);
   float bottom = 1. - smoothstep(0., 4., size.y - local.y);
   float value = mix(.074, .58, silver) + (action * .09 + finishLift) * silver;
-  float brushing = mix(.012, .026, roughness);
-  value += (brush * brushing + micro * .005) * grain * mix(.6, 1., silver);
-  value += edge * mix(.012, .04, silver) + top * .022 - bottom * .016;
+  float brushing = mix(.023, .052, roughness);
+  value += (brush * brushing + micro * .015) * grain * mix(.68, 1., silver);
+  // Fixed satin reflection and a shallow lip, local to each machined part.
+  float slope = .5 - local.y / reflectionHeight;
+  value += slope * mix(.024, .065, silver);
+  value += action * (1. - silver) * .10;
+  value += edge * mix(.025, .05, silver) + top * .04 - bottom * .024;
   vec3 color = vec3(value * .965, value * .99, value * 1.025);
   gl_FragColor = vec4(color, mask);
 }`;
@@ -145,6 +153,7 @@ export function SteelSurface({
         "grain",
         "silver",
         "radius",
+        "reflectionHeight",
         "action",
         "finishLift",
       ].map((name) => [name, gl.getUniformLocation(program, name)]),
@@ -221,6 +230,12 @@ export function SteelSurface({
           (values.finish === "silver" && host.dataset.steel !== "control") ||
           (values.finish === "mixed" && host.dataset.steel === "silver");
         gl.uniform1f(uniforms.silver, silver ? 1 : 0);
+        // Short graphite panels show the top of the same satin reflection
+        // as the 528px fleet specimen. Only the edge bevel follows the cut.
+        gl.uniform1f(
+          uniforms.reflectionHeight,
+          !silver && host.tagName === "SECTION" ? Math.max(528, cssHeight) : cssHeight,
+        );
         gl.uniform1f(
           uniforms.finishLift,
           // Silver surface: 0.64 × 1.10 = 0.704 (0.58 base + 0.124 lift).

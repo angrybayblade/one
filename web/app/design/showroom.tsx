@@ -35,7 +35,6 @@ import {
   Search,
   Settings2,
   ShieldCheck,
-  SlidersHorizontal,
   Terminal,
   Trash2,
   TriangleAlert,
@@ -49,14 +48,16 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import s from "./steel.module.css";
+import { MaterialControls, MaterialPlate, StatusBadge } from "../../design-system/material";
+import material from "../../design-system/material.module.css";
 import {
   PageHeading,
+  SectionHead,
   ResourceStrip,
   StatusLight as LED,
 } from "../../design-system/composition";
 import {
   Button as MetalButton,
-  FinishPicker,
   LogoMark,
 } from "../../design-system/components";
 import {
@@ -111,25 +112,6 @@ const initialMachines: Machine[] = [
     visibility: "public",
   },
 ];
-function SectionHead({
-  number,
-  title,
-  note,
-}: {
-  number: string;
-  title: string;
-  note?: string;
-}) {
-  return (
-    <div className={s.sectionHead}>
-      <div>
-        <span className={s.sectionNumber}>{number}</span>
-        <h2>{title}</h2>
-      </div>
-      {note && <span className={s.sectionNote}>{note}</span>}
-    </div>
-  );
-}
 function Engraving({ children }: { children: ReactNode }) {
   return <span className={s.engraving}>{children}</span>;
 }
@@ -222,8 +204,6 @@ export function Showroom({ section }: { section?: Section }) {
     .sort((a, b) =>
       ascending ? a.name.localeCompare(b.name) : b.name.localeCompare(a.name),
     );
-  const updateSettings = (patch: Partial<SteelSettings>) =>
-    setSettings((value) => ({ ...value, ...patch }));
   const openDialog = () => {
     setMenu(false);
     dialog.current?.showModal();
@@ -300,46 +280,32 @@ export function Showroom({ section }: { section?: Section }) {
                     : "A quieter kind of precision. Brushed metal, cut edges, and room for the work."
             }
           >
-            <div className={s.reviewBadge}>
-              <span className={s.reviewDot} />
-              <div>
-                <strong>Approved baseline</strong>
-                <span>Shared with the main console</span>
-              </div>
-              <span className={s.reviewVersion}>v{DESIGN_SYSTEM_VERSION}</span>
-            </div>
+            <StatusBadge title="Approved baseline" version={`v${DESIGN_SYSTEM_VERSION}`}>
+              Shared with the main console
+            </StatusBadge>
           </PageHeading>
 
           {(!section || section === "foundation") && (
             <>
               <section
-                className={s.foundation}
+                className={material.foundation}
                 aria-label="Material foundation"
               >
                 <div className={s.specimenArea}>
                   <SectionHead
+                    plain
                     number="01"
                     title="Material language"
-                    note="STAINLESS / SATIN / BRUSHED"
+                    note={<span className={s.finishNote}>STAINLESS / SATIN / BRUSHED</span>}
                   />
-                  <div className={s.specimen} data-steel="silver">
-                    <div className={s.registrationTL} />
-                    <div className={s.registrationTR} />
-                    <div className={s.registrationBL} />
-                    <div className={s.registrationBR} />
-                    <div className={s.specimenTop}>
-                      <span>ONE /</span>
-                      <span>SURFACE NO. 004</span>
-                    </div>
-                    <div className={s.specimenTitle}>Built on metal.</div>
-                    <div className={s.specimenBottom}>
-                      <span>Fe / Cr / Ni</span>
-                      <span>
-                        <ArrowRight size={18} /> DIRECTIONAL BRUSH
-                      </span>
-                      <span>SS—01</span>
-                    </div>
-                  </div>
+                  <MaterialPlate
+                    title="Built on metal."
+                    label="ONE /"
+                    detail="SURFACE NO. 004"
+                    left="Fe / Cr / Ni"
+                    center={<><ArrowRight size={18} /> DIRECTIONAL BRUSH</>}
+                    right="SS—01"
+                  />
                   <div className={s.materialFoot}>
                     <span>
                       <span className={s.smallCross}>+</span> Even finish. A
@@ -351,89 +317,12 @@ export function Showroom({ section }: { section?: Section }) {
                     </span>
                   </div>
                 </div>
-                <aside
-                  className={s.controls}
-                  data-steel="graphite"
-                  aria-label="Material controls"
-                >
-                  <div className={s.controlHead}>
-                    <h2>
-                      <SlidersHorizontal size={13} />
-                      Material controls
-                    </h2>
-                    <button
-                      className="icon-button"
-                      aria-label="Reset material controls"
-                      title="Reset material controls"
-                      onClick={() => setSettings(defaults)}
-                    >
-                      <RotateCcw size={12} />
-                    </button>
-                  </div>
-                  <FinishPicker
-                    className={s.finishSwitch}
-                    value={settings.finish}
-                    onChange={(finish) => updateSettings({ finish })}
-                  />
-                  <div className={s.sliders}>
-                    {(
-                      [
-                        {
-                          key: "roughness",
-                          label: "Roughness",
-                          min: 0.15,
-                          max: 0.9,
-                        },
-                        {
-                          key: "grain",
-                          label: "Brush depth",
-                          min: 0,
-                          max: 1.5,
-                        },
-                      ] as const
-                    ).map((control) => (
-                      <label
-                        key={control.key}
-                        htmlFor={`steel-control-${control.key}`}
-                      >
-                        <span>
-                          {control.label}
-                          <output>{settings[control.key].toFixed(2)}</output>
-                        </span>
-                        <input
-                          type="range"
-                          min={control.min}
-                          max={control.max}
-                          step="0.01"
-                          id={`steel-control-${control.key}`}
-                          value={settings[control.key]}
-                          onChange={(e) =>
-                            updateSettings({
-                              [control.key]: Number(e.target.value),
-                            })
-                          }
-                        />
-                      </label>
-                    ))}
-                  </div>
-                  <div className={s.renderer}>
-                    <span
-                      className={`${s.rendererDot} ${renderer === "webgl" ? s.rendererLive : ""}`}
-                    />
-                    <span>
-                      {renderer === "webgl"
-                        ? "WebGL material renderer"
-                        : renderer === "starting"
-                          ? "Preparing material renderer"
-                          : "Static material fallback"}
-                    </span>
-                    <span>{renderer === "webgl" ? "GL" : "CSS"}</span>
-                  </div>
-                </aside>
+                <MaterialControls settings={settings} renderer={renderer} onChange={setSettings} />
               </section>
 
               <section className={s.paletteSection} aria-label="Color system">
                 <SectionHead
+                  plain
                   number="02"
                   title="The graphite spectrum"
                   note="NEUTRAL BY DESIGN"

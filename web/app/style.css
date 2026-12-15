@@ -70,7 +70,7 @@ small {
   overflow: hidden;
   clip-path: inset(50%);
 }
-.one-app input,
+.one-app input:where(:not([type="range"])),
 .one-app textarea,
 .one-app select {
   width: 100%;
@@ -112,7 +112,7 @@ small {
   gap: 12px;
 }
 .one-app select,
-.one-app input:not([type="checkbox"]):not([type="radio"]) {
+.one-app input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
   height: var(--one-control-height);
   padding-block: 0;
 }
@@ -139,6 +139,12 @@ small {
 .one-app .danger-button {
   margin-left: auto;
 }
+.one-app[data-finish="mixed"] [data-steel="silver"] .danger-button {
+  color: #541914;
+}
+.one-app[data-finish="silver"] :is(.danger, .danger-button) {
+  color: #702c26;
+}
 .one-app .app-shell {
   min-height: 100vh;
 }
@@ -159,9 +165,9 @@ small {
   margin-left: -8px;
 }
 .one-app .content {
-  max-width: 1360px;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 30px 32px 22px;
+  padding: 38px 40px 24px;
   min-width: 0;
 }
 .one-app .eyebrow {
@@ -191,20 +197,29 @@ small {
   letter-spacing: -0.15px;
 }
 .one-app .fleet-toolbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr minmax(160px, 260px) auto auto;
   align-items: center;
   gap: 8px;
-  padding: 8px var(--one-gutter);
-  border-top: 1px solid var(--rule);
+  padding: 12px var(--one-gutter);
   border-bottom: 1px solid var(--rule);
 }
+.one-app .inventory-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.one-app .inventory-title span {
+  color: var(--face-muted);
+  font: 500 11px var(--one-mono);
+}
 .one-app .search {
-  width: min(24rem, 100%);
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 31px;
+  height: var(--one-control-height);
   padding: 0 9px;
   background: var(--one-field-bg);
   box-shadow: var(--one-field-shadow);
@@ -220,7 +235,7 @@ small {
   box-shadow: none;
   outline: none;
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: #cbd8e2;
 }
 .one-app .search kbd {
@@ -232,8 +247,7 @@ small {
 }
 .one-app .fleet-toolbar > select {
   width: 125px;
-  padding: 6px 8px;
-  font-size: 11px;
+  padding-inline: 8px;
 }
 .one-app .table-scroll {
   overflow-x: auto;
@@ -249,18 +263,23 @@ small {
 .one-app th {
   height: 32px;
   padding: 0 12px;
-  background: #24313e10;
+  background: var(--one-table-heading);
   color: var(--face-dim);
   font: 500 10px var(--one-mono);
-  letter-spacing: 0.6px;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
 }
 .one-app th:first-child,
 .one-app td:first-child {
-  padding-left: 18px;
+  padding-left: var(--one-gutter);
 }
 .one-app th:last-child,
 .one-app td:last-child {
-  padding-right: 18px;
+  padding-right: var(--one-gutter);
+}
+.one-app .fleet-panel :is(th, td):last-child {
+  width: 1%;
+  text-align: right;
 }
 .one-app td {
   height: var(--one-row-height);
@@ -275,6 +294,7 @@ small {
 }
 .one-app .machine-name {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   border: 0;
   background: transparent;
@@ -283,14 +303,20 @@ small {
   text-align: left;
   justify-content: flex-start;
 }
+.one-app .machine-name > span:last-child {
+  min-width: 0;
+}
 .one-app .machine-name strong {
-  font-size: 12px;
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
   font-weight: 600;
   color: var(--face-text);
 }
 .one-app .machine-name small {
   display: block;
-  font: 500 10px var(--one-mono);
+  font: 500 11px var(--one-mono);
   color: var(--face-dim);
   margin-top: 3px;
 }
@@ -298,11 +324,12 @@ small {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 31px;
+  width: var(--one-control-height);
+  height: var(--one-control-height);
   border: 1px solid var(--rule);
   border-radius: 3px;
-  background: #17263518;
+  background: var(--recess);
+  box-shadow: inset 0 1px 2px #0002, 0 1px #ffffff12;
   color: var(--face-muted);
   flex-shrink: 0;
 }
@@ -325,18 +352,19 @@ small {
   border: 0;
   background: transparent;
   padding: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--face-muted);
   text-transform: capitalize;
   gap: 5px;
 }
 .one-app .table-footer {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   border-top: 1px solid var(--rule);
-  padding: 10px 18px;
-  font-size: 10px;
+  padding: 4px var(--one-gutter);
+  font-size: 11px;
   color: var(--face-dim);
 }
 .one-app .table-footer > span:last-child {
@@ -397,20 +425,30 @@ small {
 }
 .one-app .machine-facts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(max-content, 1fr));
-  gap: clamp(8px, 2vw, 16px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 0;
-  overflow-x: auto;
+  background: var(--recess);
+  border-radius: var(--one-radius);
+  border: 1px solid var(--rule);
+  box-shadow: inset 0 1px 3px #0002, 0 1px #ffffff12;
+}
+.one-app .machine-facts > div {
+  padding: 12px var(--one-gutter);
+}
+.one-app .machine-facts > div + div {
+  border-left: 1px solid var(--rule);
 }
 .one-app .machine-facts dt {
   color: var(--face-muted);
-  font-size: 11px;
+  font: 500 10px var(--one-mono);
+  letter-spacing: .6px;
+  text-transform: uppercase;
 }
 .one-app .machine-facts dd {
   margin: 3px 0 0;
   color: var(--face-text);
-  font: 500 clamp(13px, 3vw, 18px) var(--one-mono);
-  white-space: nowrap;
+  font: 500 clamp(13px, 1.6vw, 18px) var(--one-mono);
+  overflow-wrap: anywhere;
 }
 .one-app .section-heading {
   display: flex;
@@ -419,20 +457,18 @@ small {
   margin-bottom: 12px;
   gap: 12px;
 }
-.one-app .section-heading h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 /* SSH and HTTP share the same two tracks as the network route editor. */
 .one-app :is(.detail-columns, .machine-route, .route-row) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(19rem, 0.8fr);
+  grid-template-columns: minmax(0, 1fr) minmax(22rem, 0.8fr);
   align-items: end;
   gap: var(--one-gutter);
 }
 .one-app .detail-columns > small {
-  align-self: center;
+  display: flex;
+  align-items: center;
+  min-height: var(--one-control-height);
+  overflow-wrap: anywhere;
 }
 .one-app :is(.detail-columns, .machine-route) .field-label {
   margin-bottom: 4px;
@@ -455,7 +491,8 @@ small {
   padding: 0 4px 0 9px;
   border: 1px solid #90a6b442;
   border-radius: 3px;
-  background: #131d26;
+  background: var(--one-field-bg);
+  box-shadow: var(--one-field-shadow);
   color: #c6d5e0;
 }
 .one-app .code-copy code {
@@ -567,7 +604,7 @@ small {
   margin-left: auto;
 }
 .one-app .route-row {
-  padding: 10px var(--one-gutter);
+  padding: 12px var(--one-gutter);
   border-top: 1px solid var(--rule);
 }
 .one-app .route-row.highlight {
@@ -578,7 +615,7 @@ small {
 }
 .one-app .route-controls {
   display: grid;
-  grid-template-columns: minmax(4rem, 1fr) minmax(8rem, 2fr) auto;
+  grid-template-columns: minmax(4rem, 1fr) minmax(10rem, 2fr) auto;
   align-items: end;
   gap: 8px;
 }
@@ -587,6 +624,7 @@ small {
   gap: 4px;
 }
 .one-app .route-machine {
+  align-self: center;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -594,17 +632,24 @@ small {
   min-width: 0;
 }
 .one-app .route-machine strong {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
+  color: var(--face-text);
 }
 .one-app .route-machine a {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--face-muted);
-  margin-top: 5px;
   overflow-wrap: anywhere;
+}
+.one-app .route-machine a + a {
+  margin-top: 3px;
+}
+.one-app :is(.route-machine a, .access-button, .code-copy a):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .one-app .activity-row {
   display: grid;
@@ -661,9 +706,19 @@ small {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--one-gutter);
 }
-.one-app .appearance-setting {
-  grid-column: 1 / -1;
-  flex-wrap: wrap;
+.one-app .settings-grid > section[data-steel] {
+  --one-gutter: 18px;
+}
+@media (max-width: 560px) {
+  .one-app .settings-grid > section[data-steel] {
+    --one-gutter: 13px;
+  }
+}
+.one-app .settings-grid .credentials-panel .section-description {
+  padding-top: 10px;
+}
+.one-app .settings-grid .credential-table {
+  border-top: 0;
 }
 .one-app .section-description {
   padding: 0 var(--one-gutter) 10px;
@@ -681,8 +736,7 @@ small {
   gap: 8px;
 }
 .one-app .token-form {
-  grid-template-columns: minmax(0, 24rem) auto;
-  justify-content: start;
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .one-app .key-form {
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
@@ -703,9 +757,12 @@ small {
   border-top: 1px solid var(--rule);
   color: var(--face-muted);
 }
+.one-app .credential-row + .access-status-list {
+  margin-top: 8px;
+}
 .one-app .credential-row > div {
   display: grid;
-  grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr);
+  grid-template-columns: minmax(8rem, 1fr) minmax(0, auto);
   align-items: center;
   gap: 8px;
   overflow-wrap: anywhere;
@@ -721,7 +778,7 @@ small {
 .one-app .credential-row code,
 .one-app .credential-row small {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--face-dim);
   overflow-wrap: anywhere;
 }
@@ -736,26 +793,38 @@ small {
   margin-bottom: 10px;
 }
 .one-app .installation {
+  min-width: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px var(--one-gutter);
-  padding: 12px var(--one-gutter);
+  grid-template-rows: auto 1fr auto;
+  gap: 12px;
 }
-.one-app .installation > :is(.field-label, .alert) {
-  grid-column: 1 / -1;
-  margin: 0;
+.one-app .installation-heading,
+.one-app .installation-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--page-muted);
 }
-.one-app .installation > div:not(.alert) {
-  display: grid;
-  gap: 2px;
-  font-size: 11px;
-  color: var(--face-muted);
+.one-app .installation-heading { min-height: 33px; }
+.one-app .installation-heading h2,
+.one-app .installation-foot a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.one-app .installation-heading span {
+  font: 500 10px var(--mono);
+  letter-spacing: .8px;
   overflow-wrap: anywhere;
 }
-.one-app .installation code {
+.one-app .installation-foot,
+.one-app .installation-foot a {
   font-size: 11px;
-  color: var(--face-text);
 }
+.one-app .installation-foot a:hover { color: var(--page-text); }
 .one-app .overlay {
   position: fixed;
   inset: 0;
@@ -775,11 +844,11 @@ small {
   --rule: #abc3d226;
   width: 480px;
   max-width: 100%;
-  max-height: calc(100vh - 40px);
-  overflow-y: auto;
+  margin-block: auto;
+  overflow-wrap: anywhere;
   border: 1px solid #a9bdce56;
   border-radius: 5px;
-  padding: 25px;
+  padding: 20px;
   box-shadow:
     inset 0 1px #e8f5ff20,
     0 12px 40px #0009;
@@ -787,13 +856,15 @@ small {
 }
 .one-app .modal > header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 18px;
   margin-bottom: 16px;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 12px;
 }
 .one-app .modal h2 {
-  font-size: 23px;
+  font-size: 21px;
   font-weight: 600;
   letter-spacing: -0.6px;
 }
@@ -818,7 +889,7 @@ small {
 }
 .one-app .create-summary {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   padding: 13px;
   border: 1px solid #a0b9cc2a;
@@ -826,13 +897,14 @@ small {
   background: #0f1b2755;
   color: #9cb2c3;
 }
+.one-app .create-summary > svg { flex: none; }
 .one-app .create-summary strong {
   font-size: 12px;
   font-weight: 600;
   color: #bdccd8;
 }
 .one-app .create-summary p {
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.7;
   margin-top: 4px;
   color: #8ba1b3;
@@ -914,12 +986,18 @@ small {
     transform: rotate(360deg);
   }
 }
+@media (min-width: 1600px) {
+  .one-app .content { padding-top: 48px; }
+}
 @media (max-width: 1100px) {
   .one-app .content {
     padding: 27px 24px 20px;
   }
 }
 @media (max-width: 700px) {
+  .one-app .detail-columns > small {
+    min-height: 0;
+  }
   .one-app :is(.detail-columns, .machine-route, .route-row) {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
@@ -927,41 +1005,38 @@ small {
   .one-app .account-form {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .one-app .machine-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .one-app .machine-facts > div:nth-child(odd) {
+    border-left: 0;
+  }
+  .one-app .machine-facts > div:nth-child(n+3) {
+    border-top: 1px solid var(--rule);
+  }
+  .one-app .machine-facts > div {
+    padding: 9px;
+  }
   .one-app .key-form {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 580px) {
-  .one-app .content {
-    padding: 23px 14px 18px;
-  }
   .one-app .tiny {
     display: none;
   }
-  .one-app .fleet-toolbar {
-    padding: 10px;
-    gap: 8px;
-  }
-  .one-app .search {
-    width: auto;
-    flex: 1;
-  }
+  .one-app .search kbd { display: none; }
   .one-app .fleet-toolbar > select {
     width: 108px;
   }
-  .one-app .table-footer {
-    padding: 10px 13px;
-    font-size: 9px;
-  }
-  .one-app .detail-panel {
-    padding: 15px;
-  }
   .one-app .detail-actions {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
   .one-app .detail-actions .danger-button {
     margin-left: 0;
+    height: var(--one-control-height);
   }
   .one-app .routing-facts {
     grid-template-columns: minmax(0, 1fr);
@@ -982,17 +1057,8 @@ small {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
   }
-  .one-app .installation {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .one-app .activity-row strong {
     font-size: 11px;
-  }
-  .one-app .section-description,
-  .one-app .settings-form,
-  .one-app .credential-row {
-    padding-left: 15px;
-    padding-right: 15px;
   }
   .one-app .resource-fields {
     gap: 8px;
@@ -1001,10 +1067,7 @@ small {
     padding: 8px;
   }
   .one-app .modal {
-    padding: 21px;
-  }
-  .one-app .modal h2 {
-    font-size: 22px;
+    padding: 16px;
   }
   .one-app .overlay {
     padding: 14px;
@@ -1042,11 +1105,35 @@ small {
   outline: none;
 }
 
-.one-app .cli-onboarding {
+.one-app .cli-onboarding,
+.one-app .token-setup {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
   gap: var(--one-gutter);
+  padding: 16px var(--one-gutter);
+}
+.one-app .cli-onboarding h3 {
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.4px;
+  margin-bottom: 4px;
+}
+.one-app .key-policy {
+  padding-block: 10px;
+  font-size: 11px;
+  color: var(--face-muted);
+}
+.one-app .token-setup p {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--face-muted);
+}
+.one-app .manual-key {
+  border-top: 1px solid var(--rule);
+}
+.one-app .manual-key .settings-form {
+  border-top: 0;
 }
 .one-app .cli-onboarding + .section-description {
   padding-top: 8px;
@@ -1073,39 +1160,64 @@ small {
 }
 
 .one-app .access-status-list {
-  padding: 10px var(--one-gutter);
-  border-top: 1px solid var(--rule);
+  margin: 0 var(--one-gutter);
+  padding: 10px 14px 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--one-radius);
+  box-shadow: inset 0 1px 3px #0003, 0 1px #ffffff12;
+  background: #080d1224;
+}
+@media (min-width: 480px) {
+  .one-app .access-status-list[data-single="true"] {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding-block: 6px;
+  }
+  .one-app .access-status-list[data-single="true"] > .field-label {
+    margin: 0;
+    white-space: nowrap;
+  }
+  .one-app .access-status-row {
+    flex: 1;
+    min-width: 0;
+  }
+}
+.one-app .access-status-list > .field-label {
+  margin-bottom: 4px;
 }
 .one-app .access-status-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-top: 6px;
+  padding: 5px 0;
+  overflow-wrap: anywhere;
   font-size: 11px;
+}
+.one-app .access-status-row + .access-status-row {
+  border-top: 1px solid var(--rule);
 }
 .one-app .access-status-row > span:last-child {
   text-align: right;
   overflow-wrap: anywhere;
 }
 
-.one-app .device-shell {
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-}
 .one-app .device-panel {
   width: min(100%, 480px);
-  padding: 28px;
+  padding: clamp(16px, 4vw, 24px);
+  overflow-wrap: anywhere;
   border: 1px solid var(--rule);
   border-radius: 5px;
   color: var(--face-text);
 }
 .one-app .device-panel .brand {
   padding: 0;
-  margin-bottom: 32px;
+  padding-bottom: 16px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--rule);
 }
+.one-app .device-panel .eyebrow { color: var(--face-muted); }
 .one-app .device-panel h1 {
   font-size: 26px;
   letter-spacing: -0.7px;
@@ -1116,6 +1228,7 @@ small {
   line-height: 1.7;
   margin: 18px 0;
 }
+.one-app .device-panel form p { margin: 0; }
 .one-app .device-code {
   display: block;
   width: 100%;
@@ -1145,6 +1258,11 @@ html:has(.one-app .topbar) {
   padding: 0 clamp(20px, 3vw, 40px);
   border-bottom: 1px solid var(--rule);
   color: var(--face-text);
+}
+.one-app[data-finish="mixed"] .topbar {
+  background: var(--one-canvas);
+  border-bottom-color: #aab8c314;
+  --face-muted: #929eaa;
 }
 .one-app .topbar .brand {
   padding: 0;
@@ -1204,60 +1322,42 @@ html:has(.one-app .topbar) {
   width: 32px;
   height: 32px;
 }
-.one-app .content {
-  max-width: 1240px;
-  padding: clamp(30px, 3vw, 48px) 40px 24px;
-}
 .one-app .fleet-layout {
   display: grid;
-  grid-template-columns: minmax(0, 2.5fr) minmax(250px, 1fr);
+  grid-template-columns: minmax(0, 2.25fr) minmax(280px, 1fr);
   gap: var(--one-gutter);
 }
 .one-app .plate-heading,
 .one-app .fleet-heading {
-  min-height: 43px;
-  padding: 8px 18px;
+  min-height: 46px;
+  padding: 10px var(--one-gutter);
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+}
+.one-app .plate-heading {
   border-bottom: 1px solid var(--rule);
 }
-.one-app .plate-heading h2,
-.one-app .fleet-heading h2 {
+.one-app .fleet-heading[data-steel] {
+  border-radius: var(--one-panel-radius) var(--one-panel-radius) 0 0;
+}
+.one-app :is(.plate-heading, .fleet-heading, .inventory-title, .section-heading, .credential-heading) h2 {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 14px;
+  line-height: 1.3;
   font-weight: 600;
 }
-.one-app .plate-heading > span,
-.one-app .fleet-heading small {
-  color: var(--face-dim);
-  font: 500 10px var(--one-mono);
+.one-app .plate-heading > span {
+  color: var(--face-muted);
+  font: 500 11px var(--one-mono);
 }
 .one-app .host-capacity,
 .one-app .host-connection {
   display: flex;
   flex-direction: column;
-}
-.one-app .host-capacity > .plate-heading {
-  margin-bottom: 18px;
-}
-.one-app .capacity-foot {
-  margin-top: auto;
-  padding: 0 18px 14px;
-  min-height: 34px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--face-muted);
-  font-size: 11px;
-}
-.one-app .meter-key {
-  width: 14px;
-  height: 2px;
-  background: currentColor;
 }
 .one-app .connection-state {
   display: inline-flex;
@@ -1280,15 +1380,19 @@ html:has(.one-app .topbar) {
   background: #455e4b;
 }
 .one-app .host-properties {
+  flex: 1;
   display: grid;
-  gap: 9px;
-  margin: 14px 18px;
+  margin: 8px var(--one-gutter);
 }
 .one-app .host-properties > div {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-height: 32px;
+}
+.one-app .host-properties > div + div {
+  border-top: 1px solid var(--rule);
 }
 .one-app .host-properties dt {
   color: var(--face-muted);
@@ -1300,39 +1404,12 @@ html:has(.one-app .topbar) {
   text-align: right;
   font: 500 11px var(--one-mono);
 }
-.one-app .fleet-heading {
-  min-height: 44px;
-  border-bottom: 0;
-}
-.one-app .fleet-heading > div {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-}
-.one-app .fleet-toolbar select {
-  height: var(--one-control-height);
-}
-.one-app .search {
-  height: var(--one-control-height);
-}
 .one-app .search:focus-within {
   outline: 1px solid #c9d6e0;
   outline-offset: 2px;
 }
 .one-app .search input:focus-visible {
   outline: none;
-}
-.one-app .fleet-command {
-  align-items: center;
-}
-.one-app .table-footer {
-  align-items: center;
-  padding-block: 5px;
-  min-height: 36px;
-}
-.one-app .table-footer code {
-  font-size: 10px;
 }
 .one-app .content-footer {
   display: flex;
@@ -1353,18 +1430,31 @@ html:has(.one-app .topbar) {
   color: var(--page-text);
 }
 
-@media (max-width: 800px) {
+@media (max-width: 900px) {
   .one-app .content {
     padding-inline: 24px;
   }
   .one-app .workspace-label {
     display: none;
   }
+  .one-app .fleet-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .one-app .inventory-title {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+  }
+  .one-app .fleet-panel :is(th, td):nth-child(5) {
+    display: none;
+  }
   .one-app .fleet-layout {
-    grid-template-columns: minmax(0, 1.7fr) minmax(210px, 1fr);
+    grid-template-columns: minmax(0, 1fr) 255px;
   }
 }
 @media (max-width: 700px) {
+  .one-app {
+    --one-gutter: 12px;
+  }
   html:has(.one-app .topbar) {
     --console-header-height: 95px;
   }
@@ -1394,15 +1484,9 @@ html:has(.one-app .topbar) {
   .one-app .fleet-layout {
     grid-template-columns: minmax(0, 1fr);
   }
-  .one-app .host-properties {
-    margin-inline: 13px;
-  }
-  .one-app .plate-heading,
-  .one-app .fleet-heading {
-    padding-inline: 13px;
-  }
   .one-app .plate-heading > span {
     text-align: right;
+    font-size: 10px;
   }
   .one-app .fleet-panel table {
     table-layout: fixed;
@@ -1414,8 +1498,8 @@ html:has(.one-app .topbar) {
   .one-app .fleet-panel th:nth-child(2) {
     width: 88px;
   }
-  .one-app .fleet-panel th:last-child {
-    width: 42px;
+  .one-app .fleet-panel :is(th, td):last-child {
+    width: 48px;
   }
   .one-app .fleet-panel td,
   .one-app .fleet-panel th {
@@ -1423,18 +1507,7 @@ html:has(.one-app .topbar) {
   }
   .one-app .fleet-panel td:first-child,
   .one-app .fleet-panel th:first-child {
-    padding-left: 13px;
-  }
-  .one-app .machine-name {
-    max-width: 100%;
-  }
-  .one-app .machine-name > span:last-child {
-    min-width: 0;
-  }
-  .one-app .machine-name strong {
-    display: block;
-    overflow-wrap: anywhere;
-    white-space: normal;
+    padding-left: var(--one-gutter);
   }
   .one-app .content-footer {
     justify-content: space-between;
@@ -1474,13 +1547,6 @@ html:has(.one-app .topbar) {
   justify-content: space-between;
   gap: 12px;
   padding: 12px var(--one-gutter);
-}
-.one-app .credential-heading h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  line-height: 1.3;
 }
 .one-app .credential-heading h2 svg {
   flex: none;
@@ -1572,6 +1638,13 @@ html:has(.one-app .topbar) {
     display: none;
   }
 }
+@container (max-width: 350px) {
+  .one-app .credential-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
 @media (max-width: 480px) {
   .one-app .credential-fields {
     grid-template-columns: minmax(0, 1fr);
@@ -1580,12 +1653,32 @@ html:has(.one-app .topbar) {
 }
 
 @media (max-width: 700px) {
-  .one-app .cli-onboarding {
+  .one-app .cli-onboarding,
+  .one-app .token-setup {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
 }
+@media (max-width: 360px) {
+  .one-app .account-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .one-app .search > svg { display: none; }
+  .one-app .fleet-toolbar > select { width: 98px; }
+  .one-app .inventory-title h2 { font-size: 13px; }
+  .one-app .modal-actions { flex-wrap: wrap; }
+  .one-app .modal-actions button { flex: 1; }
+}
 @media (max-width: 440px) {
+  .one-app .factor-summary > button {
+    width: 100%;
+  }
+  .one-app .inventory-title {
+    gap: 4px;
+  }
+  .one-app .inventory-title span {
+    font-size: 10px;
+  }
   .one-app .empty {
     flex-wrap: wrap;
   }

@@ -36,19 +36,46 @@ export function PageHeading({
   );
 }
 
+export function SectionHead({
+  number,
+  title,
+  note,
+  plain = false,
+  children,
+}: {
+  number: string;
+  title: string;
+  note?: ReactNode;
+  plain?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div className={`${s.sectionHead} ${plain ? s.plain : ""}`}>
+      <div>
+        <span className={s.sectionNumber} aria-hidden="true">{number}</span>
+        <h2>{title}</h2>
+      </div>
+      {note && <span className={s.sectionNote}>{note}</span>}
+      {children}
+    </div>
+  );
+}
+
 export function SteelPanel({
   children,
   className = "",
   label,
+  surface = "graphite",
 }: {
   children: ReactNode;
   className?: string;
   label?: string;
+  surface?: "graphite" | "silver";
 }) {
   return (
     <section
       className={`${s.panel} ${className}`}
-      data-steel="graphite"
+      data-steel={surface}
       aria-label={label}
     >
       {children}

@@ -9,10 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import { Check, Clipboard } from "lucide-react";
-import { SteelSurface, type RendererState } from "./steel-surface";
+import { SteelSurface, type RendererState, type SteelSettings } from "./steel-surface";
 import {
   APPROVED_MATERIAL,
   FINISHES,
+  MATERIAL_RANGES,
   DESIGN_SYSTEM_VERSION,
   type Finish,
 } from "./tokens";
@@ -74,37 +75,54 @@ export function LogoMark() {
   );
 }
 const Theme = createContext<{
-  finish: Finish;
-  setFinish: (value: Finish) => void;
-}>({ finish: APPROVED_MATERIAL.finish, setFinish: () => {} });
+  settings: SteelSettings;
+  renderer: RendererState;
+  onChange: (value: SteelSettings) => void;
+}>({ settings: APPROVED_MATERIAL, renderer: "starting", onChange: () => {} });
+
+export function useAppearance() {
+  return useContext(Theme);
+}
+
 export function AppDesignSystem({ children }: { children: ReactNode }) {
   const root = useRef<HTMLDivElement>(null);
-  const [finish, setFinish] = useState<Finish>(APPROVED_MATERIAL.finish);
+  const [settings, setSettings] = useState<SteelSettings>(APPROVED_MATERIAL);
   const [renderer, setRenderer] = useState<RendererState>("starting");
   useEffect(() => {
     try {
-      const saved = localStorage.getItem("one.appearance");
-      if (FINISHES.includes(saved as Finish)) setFinish(saved as Finish);
+      const saved = { ...APPROVED_MATERIAL };
+      const finish = localStorage.getItem("one.appearance") as Finish;
+      if (FINISHES.includes(finish)) saved.finish = finish;
+      for (const { key, min, max } of MATERIAL_RANGES) {
+        const value = localStorage.getItem("one." + key);
+        if (value !== null && Number(value) >= min && Number(value) <= max) {
+          saved[key] = Number(value);
+        }
+      }
+      setSettings(saved);
     } catch {}
   }, []);
-  const choose = (value: Finish) => {
-    setFinish(value);
+  const choose = (value: SteelSettings) => {
+    setSettings(value);
     try {
-      localStorage.setItem("one.appearance", value);
+      localStorage.setItem("one.appearance", value.finish);
+      for (const { key } of MATERIAL_RANGES) {
+        localStorage.setItem("one." + key, String(value[key]));
+      }
     } catch {}
   };
   return (
-    <Theme.Provider value={{ finish, setFinish: choose }}>
+    <Theme.Provider value={{ settings, renderer, onChange: choose }}>
       <div
         ref={root}
         className="one-system one-app"
-        data-finish={finish}
+        data-finish={settings.finish}
         data-renderer={renderer}
         data-design-version={DESIGN_SYSTEM_VERSION}
       >
         <SteelSurface
           root={root}
-          settings={{ ...APPROVED_MATERIAL, finish }}
+          settings={settings}
           onState={setRenderer}
         />
         {children}
@@ -141,12 +159,5 @@ export function FinishPicker({
         </button>
       ))}
     </fieldset>
-  );
-}
-
-export function AppearanceControl() {
-  const { finish, setFinish } = useContext(Theme);
-  return (
-    <FinishPicker label="Appearance" value={finish} onChange={setFinish} />
   );
 }

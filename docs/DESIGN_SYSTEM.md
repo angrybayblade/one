@@ -7,7 +7,8 @@ This is the approved baseline used by the main console and `/design/`. The showr
 - `web/design-system/tokens.ts`: version, approved material parameters, and supported appearances.
 - `web/design-system/tokens.css`: neutral palette, typography families, geometry, material fallbacks, and shared logo sizing.
 - `web/design-system/components.tsx` and `button.module.css`: shared buttons, logo mark, console theme, and appearance selector.
-- `web/design-system/composition.tsx` and `composition.module.css` provide the shared page heading, steel panel, resource strip, and status light. The showroom and console also use the same segmented finish picker.
+- `web/design-system/composition.tsx` and `composition.module.css` provide the shared page heading, numbered section heading, steel panel, resource strip, and status light.
+- `web/design-system/material.tsx` and `material.module.css` pair the installation plate with the same finish picker, sliders, and status badge used in the showroom.
 - `web/design-system/steel-surface.tsx`: shared procedural material renderer.
 - `web/app/icon.svg`: canonical logo artwork, also used by the application. PNG-backed 16/32/48 px ICO and 180 px Apple touch assets are in `web/public/`.
 
@@ -32,7 +33,9 @@ Use these existing definitions when adding screens. Keep screen layout in the ap
 | Actions | Lighter steel primary; graphite secondary; muted red destructive action |
 | Status | Restrained green, amber, red, and neutral indicators with text labels |
 
-The console masthead follows the selected material, including silver steel in Silver mode. Primary navigation stays labeled at phone widths. The inventory moves above host details on phones. Silver preserves the approved foreground: steel panels with dark text, light page headings, and the original controls. Only the surrounding canvas is set to neutral black rather than near-black. Mixed uses graphite surfaces and steel primary actions. Graphite uses dark surfaces throughout. Secondary controls remain graphite, preserving separation from a silver plate.
+In Mixed mode, use a carbon masthead and pair a brushed silver summary with graphite controls. Apply this pairing to host capacity, machine configuration, routing, and the installation plate. Keep long lists on graphite. In Graphite mode all surfaces are dark. In Silver mode the masthead and panels use silver steel with dark text. The surrounding canvas stays neutral black with light page headings.
+
+Keep navigation labels visible on phones. Place the inventory above host details on narrow screens. In Settings, stack the appearance controls immediately below the installation plate.
 
 ## Compact layouts
 
@@ -46,11 +49,13 @@ Keep short edits such as a route change beside the values they affect. Open mult
 
 Steel is evenly lit and static. Do not add cursor highlights, radial spotlights, lighting overlays, or scroll-dependent lighting. Standard button hover and keyboard focus affordances remain.
 
+Use the fleet panel in the showroom as the reference for graphite. On shorter panels, keep the same gradual change in brightness over the first 528 CSS pixels. Fit the bevel to the actual edges of each panel. Use the shared table heading tint so the grain stays visible under column labels.
+
 A single offscreen WebGL context renders textures into component-owned 2D canvases. These textures move with their elements through browser compositing. Do not reintroduce a fixed canvas that needs to catch up with scrolling. CSS materials are the fallback when WebGL is unavailable; content and controls must remain readable and functional.
 
 Keep text, form controls, tables, and focus handling in HTML. Textures are decorative, hidden from assistive technology, and ignore pointer input. Respect reduced-motion preferences.
 
-Appearance is a browser preference under `one.appearance`; it does not change server configuration or VM state. The canonical defaults are frozen in `APPROVED_MATERIAL`.
+Settings saves the finish, roughness, and brush depth in this browser under `one.appearance`, `one.roughness`, and `one.grain`. Reset restores all three defaults. The showroom keeps its own temporary settings. The canonical defaults are frozen in `APPROVED_MATERIAL`.
 
 ## Updating the baseline
 
