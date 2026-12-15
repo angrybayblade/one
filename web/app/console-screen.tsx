@@ -1380,7 +1380,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                   </div>
                 </dl>
               </SteelPanel>
-              <SteelPanel className="fleet-panel">
+              <SteelPanel surface={leadMaterial} className="fleet-panel" label="App routes">
                 <div className="fleet-heading">
                   <h2><Network size={16} />App routes</h2>
                   <span className="muted small">Bind your app to 0.0.0.0</span>

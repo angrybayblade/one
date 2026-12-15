@@ -33,7 +33,7 @@ Use these existing definitions when adding screens. Keep screen layout in the ap
 | Actions | Lighter steel primary; graphite secondary; muted red destructive action |
 | Status | Restrained green, amber, red, and neutral indicators with text labels |
 
-In Mixed mode, use a carbon masthead and pair a brushed silver summary with graphite controls. Apply this pairing to host capacity, machine configuration, routing, and the installation plate. Keep long lists on graphite. In Graphite mode all surfaces are dark. In Silver mode the masthead and panels use silver steel with dark text. The surrounding canvas stays neutral black with light page headings.
+In Mixed mode, use a carbon masthead and pair a brushed silver summary with graphite controls. Apply this pairing to host capacity, machine configuration, and the installation plate. Keep long lists on graphite. On Network, use the same brushed silver surface for App routing and App routes. In Graphite mode all surfaces are dark. In Silver mode the masthead and panels use silver steel with dark text. The surrounding canvas stays neutral black with light page headings.
 
 Keep navigation labels visible on phones. Place the inventory above host details on narrow screens. In Settings, stack the appearance controls immediately below the installation plate.
 
