@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHmac, generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -87,11 +87,14 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   await page.getByRole("button", { name: "Set up a factor" }).click();
   await page.getByLabel("Confirm owner password").fill("one-browser-test-password");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Authenticator app", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Use a passkey" }).click();
   await page.getByRole("button", { name: "Authenticator app", exact: true }).click();
   const setupKey = await page.getByLabel("Authenticator setup key").innerText();
   await page.getByLabel("6-digit code").fill(authenticatorCode(setupKey, -1));
   await page.getByRole("button", { name: "Verify", exact: true }).click();
-  await expect(page.getByText("Authenticator app enrolled · 1 passkey")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove authenticator app" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^Remove passkey/ })).toBeEnabled();
   await page.reload();
   await expect(page.getByRole("heading", { name: "Settings." })).toBeVisible();
   await page.goBack();
@@ -532,9 +535,48 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByRole("button", { name: "Use a passkey" }).click();
   await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.setViewportSize({ width: 375, height: 812 });
+  for (const name of ["Regenerate recovery codes", "Remove authenticator app"]) {
+    await page.getByRole("button", { name }).click();
+    await page.getByLabel("Confirm owner password").fill("one-browser-new-password");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByRole("button", { name: "Use a passkey" }).click();
+    if (name === "Regenerate recovery codes") {
+      const list = page.getByRole("list", { name: "Recovery codes" });
+      await expect(list.locator("code")).toHaveCount(8);
+      await expect(list).not.toContainText(recoveryCode);
+      await page.getByRole("button", { name: "I’ve saved my codes" }).click();
+    }
+  }
+  await expect(page.getByRole("button", { name: /^Remove passkey/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Remove authenticator app" })).toHaveCount(0);
+  expect(await page.locator(".factor-list").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
   await page.getByLabel("Current password", { exact: true }).fill("one-browser-new-password");
   await page.getByRole("button", { name: "Sign out everywhere", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Sign in to One" })).toBeVisible();
+  // Only the disposable demo database is accessible to this reset command.
+  const config = join(dir, "config.json");
+  writeFileSync(config, JSON.stringify({ demo: true, listen: "127.0.0.1:17080", data_dir: join(dir, "fleet") }));
+  const reset = execFileSync(resolve("../dist/one"), ["reset-owner", "--config", config], { encoding: "utf8" }).trim();
+  await page.goto(reset);
+  await expect(page.getByRole("heading", { name: "Reset owner access" })).toBeVisible();
+  await expect(page).toHaveURL(/\/claim\/$/);
+  await page.getByLabel("Create password").fill("one-browser-recovered");
+  await page.getByLabel("Confirm password").fill("one-browser-recovered");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Authenticator app", exact: true }).click();
+  const replacement = await page.getByLabel("Authenticator setup key").innerText();
+  await page.getByLabel("6-digit code").fill(authenticatorCode(replacement, -1));
+  await page.getByRole("button", { name: "Verify", exact: true }).click();
+  await page.getByRole("button", { name: "I’ve saved my codes" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in to One" })).toBeVisible();
+  await page.getByLabel("Password", { exact: true }).fill("one-browser-recovered");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "Authenticator app", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Use a passkey" })).toHaveCount(0);
+  await page.getByLabel("6-digit code").fill(authenticatorCode(replacement));
+  await page.getByRole("button", { name: "Verify", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Machines." })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

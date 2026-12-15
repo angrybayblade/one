@@ -36,7 +36,6 @@ type Server struct {
 	nextSlowLogin  time.Time
 	nextOwnerRetry time.Time
 	flows          map[string]*factorFlow
-	otpChecks      []time.Time
 }
 
 func NewServer(e *Engine) *Server {
@@ -56,7 +55,7 @@ func NewServer(e *Engine) *Server {
 	m.HandleFunc("POST /api/v1/setup", s.setup)
 	m.HandleFunc("POST /api/v1/login", s.login)
 	m.HandleFunc("POST /api/v1/mfa/{method}/{step}", s.factor)
-	m.HandleFunc("POST /api/v1/factors", s.addFactor)
+	m.HandleFunc("POST /api/v1/factors", s.manageFactors)
 	m.HandleFunc("POST /api/v1/logout", s.logout)
 	m.HandleFunc("POST /api/v1/logout-all", s.accountSecurity)
 	m.HandleFunc("POST /api/v1/password", s.accountSecurity)
@@ -243,6 +242,13 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	if s.ownerSession(r) {
 		state["totp"] = owner.Seed != ""
 		state["passkeys"] = len(owner.Passkeys)
+		ids := make([]string, 0, len(owner.Passkeys))
+		for _, key := range owner.Passkeys {
+			ids = append(ids, digest(string(key.ID)))
+		}
+		state["passkey_ids"] = ids
+		state["passkey_last_used"] = owner.LastUsed
+		state["recovery_remaining"] = len(owner.Recovery)
 	}
 	respond(w, 200, state)
 }
@@ -289,10 +295,6 @@ func (s *Server) limited(r *http.Request) bool {
 	return false
 }
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
-	if s.limited(r) {
-		fail(w, 429, errors.New("too many attempts; retry in 15 minutes"))
-		return
-	}
 	var in struct {
 		Token    string `json:"token"`
 		Password string `json:"password"`
@@ -300,20 +302,36 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	// Only a high-entropy host-issued reset can bypass the normal setup budget.
+	token, reset := strings.CutPrefix(in.Token, resetPrefix)
+	if !reset && s.limited(r) {
+		fail(w, 429, errors.New("too many attempts, retry in 15 minutes"))
+		return
+	}
+	if reset && !validBrowserNonce(token) {
+		fail(w, 401, errors.New("invalid or expired owner link"))
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.factors(); !errors.Is(err, sql.ErrNoRows) {
+	mode, kind := "claim", "setup"
+	if reset {
+		mode, kind = "reset", "owner-reset"
+	} else if _, err := s.factors(); !errors.Is(err, sql.ErrNoRows) {
 		fail(w, 409, errors.New("owner already configured"))
 		return
 	}
-	cred, ok := s.credential(in.Token, "setup", "")
+	cred, ok := s.credential(token, kind, "")
 	if !ok {
-		fail(w, 401, errors.New("invalid or expired claim link"))
+		fail(w, 401, errors.New("invalid or expired owner link"))
 		return
 	}
 	var current string
 	switch err := s.Engine.Store.Get("settings", "password", &current); {
-	case errors.Is(err, sql.ErrNoRows):
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		fail(w, 500, errors.New("could not load owner settings"))
+		return
+	case reset || errors.Is(err, sql.ErrNoRows):
 		if !validNewPassword(in.Password) {
 			fail(w, 400, errors.New("use at least 12 characters and at most 72 UTF-8 bytes"))
 			return
@@ -324,16 +342,13 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		current = string(hash)
-	case err != nil:
-		fail(w, 500, errors.New("could not load owner settings"))
-		return
 	default:
 		if len(in.Password) > 72 || bcrypt.CompareHashAndPassword([]byte(current), []byte(in.Password)) != nil {
 			fail(w, 401, errors.New("incorrect owner password"))
 			return
 		}
 	}
-	s.beginFactorFlow(w, r, factorFlow{mode: "claim", passwordHash: current, claim: cred}, ownerFactors{})
+	s.beginFactorFlow(w, r, factorFlow{mode: mode, passwordHash: current, claim: cred}, ownerFactors{})
 }
 
 func validNewPassword(password string) bool {
@@ -494,6 +509,11 @@ func (s *Server) accountSecurity(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, err)
 		return
 	}
+	s.endOwnerSessions(w, raw)
+	respond(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) endOwnerSessions(w http.ResponseWriter, raw string) {
 	clear(s.flows)
 	// Only the freshly verified browser owns a retry slot after the reset.
 	s.nextOwnerRetry = time.Time{}
@@ -503,7 +523,6 @@ func (s *Server) accountSecurity(w http.ResponseWriter, r *http.Request) {
 	if s.devSession != "" {
 		setDevCookie(w, "", -1)
 	}
-	respond(w, 200, map[string]bool{"ok": true})
 }
 func (s *Server) host(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)

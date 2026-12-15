@@ -8,6 +8,7 @@ The agreed POC is implemented in `cmd/one`, `internal/one`, `installer`, and `we
 - Private IPv4 guest network, outbound NAT/DNS, stable SSH mappings, and host management isolation.
 - Cloudflare DNS API setup/reconciliation, Caddy automatic per-host TLS, private/public app gateway.
 - CLI with one-command host setup and VM creation, saved profile, lifecycle, sharing, and SSH.
+- Owner factor management, recovery code rotation, and [host-local account recovery](docs/DEPLOYMENT.md#recover-owner-access).
 - Cross-built Linux bundles, Apache-2.0 license, automated Go/browser checks, and real-host acceptance instructions.
 
 The original loopback installer and its regression tests remain available for compatibility.
@@ -28,7 +29,5 @@ Keep the single-owner experience and `one up NAME`. A controller on an ordinary 
 The first acceptance test uses one controller and two agents. Disconnect one agent during a create, provision a VM on the healthy host, then reconnect the first. Verify that each VM exists once, with its original disk, SSH access, and app URL.
 
 ## Deferred
-
-**Owner password recovery.** Plan a host-local command for an administrator with root SSH access to issue a short-lived, single-use password reset credential. Redemption should work from a new browser when the public password-check budget is full and revoke existing sessions after the owner sets a replacement password.
 
 Server ordering, OS provisioning, domain registration/delegation, custom egress policies, arbitrary TCP/UDP publishing, portless SSH gateways, backups/replication, custom app domains, teams/billing, and agent integrations.

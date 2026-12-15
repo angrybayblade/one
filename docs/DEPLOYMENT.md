@@ -137,12 +137,28 @@ Earlier versions did not record which device created independent tokens or enrol
 
 For a new Incus fleet, optionally export `ONE_INCUS_IMAGE_FINGERPRINT` on the workstation before installation. Supply the full 64-character lowercase SHA-256 fingerprint of a Debian trixie **cloud VM** image for your host architecture that you have independently approved. The installer asks the image remote for that fingerprint and stores it on the managed profile. Without this setting, the first VM creation resolves the upstream Debian alias once and pins its fingerprint for future VMs. To inspect the pin on the host, run `sudo incus profile get metal-fleet user.one.image`. Existing VMs keep their disks. Pinned base images require deliberate maintenance to receive new image builds.
 
+### Recover owner access
+
 If the first claim expires, or you upgrade a dashboard that previously used only a password, SSH into the host and run the following command. Open the new claim URL. On upgrade, enter the existing owner password before enrolling a factor.
 
 ```sh
 sudo /opt/one/current/one claim --config /etc/one/config.json
 ```
 
-Reissuing a claim invalidates earlier claim links. After enrollment, use a saved recovery code and your password if you lose your authenticator. Back up the fleet database and the fleet encryption key together for disaster recovery. The encrypted authenticator seed requires that key.
+Reissuing a claim invalidates earlier claim links. Once you have enrolled a factor, use **Settings → Account security** to add a passkey, replace an authenticator, remove a lost device’s passkey or regenerate all eight recovery codes. Each change requires the current password and an existing factor. Add a backup before removing your only method. Removing a factor leaves existing sessions open. If you suspect unauthorized access, also change your password and review SSH keys.
+
+If you lose your device, use your password and a recovery code to sign in. You need a second unused code or another enrolled method to make a change. Regenerating codes immediately invalidates the previous set.
+
+If you forget the password or run out of ways to verify your identity, SSH into the **controller host** as an administrator and run
+
+```sh
+sudo /opt/one/current/one reset-owner --config /etc/one/config.json
+```
+
+1. Open the full private URL in a trusted browser within 15 minutes. Anyone with this URL can take over the account. Running the command again invalidates the previous link. Issuing the link leaves the current account active.
+2. Choose a new password and verify a new authenticator or passkey. This replaces all previous factors and codes, signs out browsers and private apps, and revokes CLI and API tokens and pending device approvals.
+3. Save the new codes and sign in again. Reapprove your CLI with `one login` and replace any automation tokens. Review authorized SSH keys separately. The reset preserves SSH keys and running machines.
+
+Back up the fleet database and the fleet encryption key together for disaster recovery. The encrypted authenticator seed requires that key.
 
 Before depending on a deployment, verify a guest boot, its public hostname, TLS, and recovery after a host reboot. [Real-host acceptance](ACCEPTANCE.md)

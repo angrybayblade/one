@@ -1721,7 +1721,23 @@ html:has(.one-app .topbar) {
 .one-app .account-security .owner-auth h3 { margin: 0; font-size: 13px; }
 .one-app .account-security .owner-auth > button { justify-self: start; }
 .one-app .account-security .owner-auth form { max-width: 360px; }
+.one-app .account-security .factor-list { gap: 0; padding-block: 0; }
+.one-app .factor-list .factor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 4px;
+  border-top: 1px solid var(--rule);
+  font-size: 13px;
+}
+.one-app .factor-row small { color: var(--face-muted); margin-inline-start: 8px; }
+.one-app .factor-row button { flex-shrink: 0; }
+@media (max-width: 600px) {
+  .one-app .factor-row small { display: block; margin-inline-start: 0; }
+}
 .one-app .account-security .factor-summary {
+  padding-block: 12px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

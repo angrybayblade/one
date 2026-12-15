@@ -81,8 +81,12 @@ export const selfHost: Guide = {
           <li>Choose <strong>Authenticator app</strong> to scan the QR code or enter the setup key manually. Enter the six-digit code from the app. Alternatively, choose <strong>Use a passkey</strong> and confirm your device’s fingerprint, face or PIN prompt.</li>
           <li>Save the eight single-use recovery codes somewhere you can access if you lose your device. Select <strong>I’ve saved my codes</strong> to enter the dashboard.</li>
         </ol>
-        <p>Future sign-ins require your password and one enrolled method. Use a recovery code after your password if your second factor is unavailable. In <strong>Settings → Account security → Set up a factor</strong>, confirm your password to add another passkey or link an authenticator.</p>
+        <p>Future sign-ins require your password and one enrolled method. Use a recovery code after your password if your second factor is unavailable. In <strong>Settings → Account security</strong>, confirm your password and an existing factor to add a backup, replace an authenticator, remove a passkey or regenerate recovery codes. Keep at least one authenticator or passkey. Regenerating codes invalidates the entire previous set.</p>
         <p>Installation already saved a CLI profile on your workstation. A profile remembers which dashboard to contact and how to authenticate. To use another computer later, follow <Link href="/docs/machines/device/">Connect from another computer</Link>.</p>
+        <h3>Recover owner access</h3>
+        <p>If you lose a device, use another enrolled method or a recovery code to sign in. To change a factor, you’ll need to verify again with a fresh code or passkey. If you forget your password or have no usable method left, connect to the Linux host over SSH as an administrator.</p>
+        <Commands where="Linux host · SSH session">{"sudo /opt/one/current/one reset-owner"}</Commands>
+        <p>Keep the link private. Open it within 15 minutes, choose a new password and verify a new factor. Running the command again cancels the previous link. Completing setup replaces all factors and codes, signs out browsers and revokes CLI and API tokens. Save the new codes, sign in again and reconnect the CLI. SSH keys stay authorized until you remove them in Settings.</p>
       </>,
       expect: "Your browser shows the Machines page and your first machine. Use the same signed-in browser to open its private app.",
       trouble: <>If your claim expired, SSH into the host and run <code>sudo /opt/one/current/one claim</code>. Open the new URL. On an upgrade from password-only sign-in, use this same command and enter your existing password. If authenticator codes fail, enable automatic time on your device and try the next code.</>,

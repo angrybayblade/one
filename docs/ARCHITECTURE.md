@@ -49,10 +49,10 @@ All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error"
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/session` | Session status, demo mode, setup requirement |
-| POST | `/setup` | Begin owner enrollment using the claim token and password |
+| POST | `/setup` | Begin first enrollment or host-authorized recovery with the appropriate single-use link and password |
 | POST | `/login` | Verify the password and start a five-minute second-factor challenge |
 | POST | `/mfa/{method}/{step}` | Begin or finish TOTP or WebAuthn verification, or finish a recovery-code check. Only a verified claim or login issues a browser session |
-| POST | `/factors` | Open enrollment for another factor using the owner browser session and current password |
+| POST | `/factors` | Start an owner change with the browser session, current password, action and optional passkey target. Requires an existing factor before applying the change |
 | POST | `/logout` | Revoke current browser and app sessions |
 | POST | `/password` | Owner session and `{current_password,new_password}`. Change password and revoke all issued sessions, tokens and pending device approvals |
 | POST | `/logout-all` | Owner session and `{current_password}`. Revoke the same credentials while keeping the current password |
@@ -123,6 +123,12 @@ Machines can be created before any device is registered, but SSH is unavailable 
 ## Single-owner device authentication
 
 The single owner signs in with a password and a second factor. Passkey assertions require user verification and the configured dashboard origin. The fleet keyring encrypts TOTP seeds. One persists the last accepted time step and stores only digests of the single-use recovery codes. Browser sessions, CLI device credentials, and advanced automation tokens all authorize that same owner. There are no team roles, external OAuth providers, or invitations in this model. Private guest applications reuse the owner's login through the existing host-bound ticket flow.
+
+Factor changes use a five-minute challenge tied to the session and action. The dashboard echoes the returned `change_id` as `X-One-Change` on each MFA request so two tabs cannot accidentally confirm each other’s changes. Proving an existing factor completes `remove-passkey`, `remove-totp` or `regenerate`. For `add`, the server consumes the proof and rotates both the challenge and change ID before allowing registration. At least one passkey or authenticator must remain.
+
+After three incorrect authenticator codes, One delays the next check by 30 seconds. Each subsequent failure doubles the delay up to one hour. SQLite stores the failure count and deadline across requests and restarts. During the delay, authenticator checks return HTTP 429 with `Retry-After`. Passkeys and recovery codes remain usable. Success clears the delay.
+
+The host CLI issues a [15-minute owner reset link](DEPLOYMENT.md#recover-owner-access). The database stores its digest. Only a valid link opens reset enrollment, independent of the public password-check budget. Completing enrollment consumes the link, replaces the password and all factors, revokes credentials and device approvals, and issues a browser retry marker in one transaction. The browser must sign in again.
 
 The CLI sends a device name and optional SSH public key to `/device/start`. One returns a 256-bit polling secret, a human-readable confirmation code and the dashboard’s fixed `/device/` URL. The codes expire after ten minutes and the database stores their hashes. The owner enters the code printed in their own terminal. The review shows the self-reported device name, source IP, request age, optional key fingerprint and access being granted. This step reduces approval-link phishing. Someone who persuades the owner to enter a supplied code can still obtain approval.
 

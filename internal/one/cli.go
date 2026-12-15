@@ -179,6 +179,7 @@ one share NAME --port 8000 --visibility private|public|disabled
 one ssh NAME [-- SSH options or remote command]
 one open NAME [--print]
 one claim --config /etc/one/config.json
+one reset-owner --config /etc/one/config.json
 one bootstrap --config /etc/one/config.json
 
 Flags may precede or follow NAME. Default DNS provider: cloudflare (CLOUDFLARE_API_TOKEN).
@@ -213,7 +214,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		return dnsSyncCLI(ctx, args[1:])
 	case "serve":
 		return serveCLI(ctx, args[1:], errOut)
-	case "bootstrap", "claim":
+	case "bootstrap", "claim", "reset-owner":
 		f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		path := f.String("config", "/etc/one/config.json", "configuration")
 		var keyFile string
@@ -227,13 +228,18 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		if e != nil {
 			return e
 		}
-		if args[0] == "claim" {
+		if args[0] != "bootstrap" {
 			store, err := OpenStore(c.DataDir)
 			if err != nil {
 				return err
 			}
 			defer store.Close()
-			setup, err := store.issueClaim()
+			var setup string
+			if args[0] == "reset-owner" {
+				setup, err = store.issueOwnerReset()
+			} else {
+				setup, err = store.issueClaim()
+			}
 			if err != nil {
 				return err
 			}

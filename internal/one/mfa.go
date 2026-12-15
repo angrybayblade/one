@@ -7,11 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/png"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,11 +54,14 @@ func (s *Store) issueClaim() (string, error) {
 }
 
 type ownerFactors struct {
-	ID       string
-	Seed     string // encrypted with the fleet keyring
-	LastStep int64
-	Passkeys []webauthn.Credential
-	Recovery []string // digests only
+	ID         string
+	Seed       string // encrypted with the fleet keyring
+	LastStep   int64
+	Failures   int
+	RetryAfter time.Time
+	Passkeys   []webauthn.Credential
+	LastUsed   map[string]time.Time `json:",omitempty"`
+	Recovery   []string             // digests only
 }
 
 func (o ownerFactors) WebAuthnID() []byte                         { return []byte(o.ID) }
@@ -73,7 +78,10 @@ func (s *Server) factors() (ownerFactors, error) {
 // All pending ceremonies are process-local, bounded and guarded by Server.mu.
 // A pending password proof is never an API credential or a browser session.
 type factorFlow struct {
-	mode         string // claim, login, or add
+	mode         string // claim, reset, login, verify (existing factor), or add (new factor)
+	changeID     string
+	action       string
+	target       string
 	passwordHash string
 	claim        Credential
 	browser      string
@@ -84,12 +92,16 @@ type factorFlow struct {
 	tries        int
 }
 
+func (f *factorFlow) enrolling() bool {
+	return f.mode == "claim" || f.mode == "reset" || f.mode == "add"
+}
+
 const flowTTL = 5 * time.Minute
 
 func (s *Server) beginFactorFlow(w http.ResponseWriter, r *http.Request, f factorFlow, owner ownerFactors) {
 	now := time.Now()
 	for key, pending := range s.flows {
-		if !now.Before(pending.expires) {
+		if !now.Before(pending.expires) || (f.mode == "reset" && pending.mode == "reset") {
 			delete(s.flows, key)
 		}
 	}
@@ -97,22 +109,27 @@ func (s *Server) beginFactorFlow(w http.ResponseWriter, r *http.Request, f facto
 	if old, err := r.Cookie(name); err == nil {
 		delete(s.flows, old.Value)
 	}
-	if len(s.flows) >= 128 {
+	// One reserved slot for a verified host link even under sign-in pressure.
+	if len(s.flows) >= 128 && f.mode != "reset" && f.mode != "add" {
 		fail(w, 429, errors.New("too many pending sign-ins; try again shortly"))
 		return
 	}
 	token := randomToken()
 	f.expires = now.Add(flowTTL)
 	f.userID = owner.ID
-	if f.mode == "claim" {
+	if f.mode == "claim" || f.mode == "reset" {
 		f.userID = randomToken()
+	}
+	if f.browser != "" {
+		// Tabs share cookies. Bind a Settings confirmation to its own action.
+		f.changeID = randomToken()
 	}
 	s.flows[token] = &f
 	s.setCookie(w, name, token, int(flowTTL/time.Second))
-	respond(w, 200, map[string]any{"mode": f.mode, "totp": owner.Seed != "", "passkeys": len(owner.Passkeys), "recovery": len(owner.Recovery) > 0})
+	respond(w, 200, map[string]any{"mode": f.mode, "change_id": f.changeID, "totp": owner.Seed != "", "passkeys": len(owner.Passkeys), "recovery": len(owner.Recovery) > 0})
 }
 
-func (s *Server) addFactor(w http.ResponseWriter, r *http.Request) {
+func (s *Server) manageFactors(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOwner(w, r) {
 		return
 	}
@@ -124,6 +141,8 @@ func (s *Server) addFactor(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Password string `json:"password"`
+		Action   string `json:"action"`
+		Target   string `json:"target"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -144,7 +163,14 @@ func (s *Server) addFactor(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, errors.New("complete owner setup first"))
 		return
 	}
-	s.beginFactorFlow(w, r, factorFlow{mode: "add", passwordHash: hash, browser: digest(browser.Value)}, owner)
+	if in.Action == "" {
+		in.Action = "add"
+	}
+	if err := owner.validateChange(in.Action, in.Target); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	s.beginFactorFlow(w, r, factorFlow{mode: "verify", action: in.Action, target: in.Target, passwordHash: hash, browser: digest(browser.Value)}, owner)
 }
 
 func (s *Server) factor(w http.ResponseWriter, r *http.Request) {
@@ -170,23 +196,31 @@ func (s *Server) factor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Header.Get("X-One-Change") != f.changeID {
+		fail(w, 409, errors.New("another change was started, cancel and try again"))
+		return
+	}
 	owner, err := s.factors()
-	if f.mode == "claim" {
+	if f.mode == "claim" || f.mode == "reset" {
 		var claim Credential
-		if !errors.Is(err, sql.ErrNoRows) || !time.Now().Before(f.claim.Expires) || s.Engine.Store.Get("credential", f.claim.ID, &claim) != nil {
+		if (f.mode == "claim" && !errors.Is(err, sql.ErrNoRows)) || !time.Now().Before(f.claim.Expires) || s.Engine.Store.Get("credential", f.claim.ID, &claim) != nil {
 			fail(w, 409, errors.New("claim expired or already completed"))
 			return
 		}
-		owner.ID = f.userID
+		owner = ownerFactors{ID: f.userID}
 	} else {
 		var hash string
 		if err != nil || owner.ID != f.userID || s.Engine.Store.Get("settings", "password", &hash) != nil || hash != f.passwordHash {
 			fail(w, 401, errors.New("account changed; sign in again"))
 			return
 		}
-		if f.mode == "add" {
+		if f.mode == "add" || f.mode == "verify" {
 			browser, err := r.Cookie(s.sessionCookieName())
-			if err != nil || digest(browser.Value) != f.browser || !s.ownerSession(r) {
+			if err != nil || digest(browser.Value) != f.browser {
+				fail(w, 401, errors.New("use the browser that started this change"))
+				return
+			}
+			if _, ok := s.credential(browser.Value, "session", ""); !ok {
 				fail(w, 401, errors.New("owner session expired"))
 				return
 			}
@@ -197,45 +231,71 @@ func (s *Server) factor(w http.ResponseWriter, r *http.Request) {
 	case "start":
 		s.startFactor(w, f, owner, method)
 	case "finish":
+		if method == "totp" && !f.enrolling() {
+			if wait := time.Until(owner.RetryAfter); wait > 0 {
+				seconds := int((wait + time.Second - 1) / time.Second)
+				w.Header().Set("Retry-After", strconv.Itoa(seconds))
+				fail(w, 429, fmt.Errorf("wait %d seconds before trying the authenticator again or use another method", seconds))
+				return
+			}
+		}
 		f.tries++
 		if !s.verifyFactor(w, r, f, &owner, method) {
 			return
 		}
+		owner.Failures, owner.RetryAfter = 0, time.Time{}
 		var codes []string
-		if f.mode == "claim" {
-			for range 8 {
-				raw := randomToken()[:24]
-				code := raw[:8] + "-" + raw[8:16] + "-" + raw[16:]
-				codes = append(codes, code)
-				owner.Recovery = append(owner.Recovery, digest(code))
-			}
-		}
 		var raw string
-		var session Credential
-		if f.mode != "add" {
-			raw, session = newCredential("session", "browser", "", 24*time.Hour, "")
+		var issued Credential
+		switch f.mode {
+		case "verify":
+			codes, err = owner.applyChange(f.action, f.target)
+			if err != nil {
+				fail(w, 409, err)
+				return
+			}
+		case "reset":
+			codes = owner.regenerateCodes()
+			raw, issued = newRetryMarker()
+		case "claim":
+			codes = owner.regenerateCodes()
+			fallthrough
+		case "login":
+			raw, issued = newCredential("session", "browser", "", 24*time.Hour, "")
 		}
-		err = s.Engine.Store.saveVerification(f, owner, session)
-		if err != nil {
+		if err = s.Engine.Store.saveVerification(f, owner, issued); err != nil {
 			fail(w, 500, errors.New("could not save verification; start again"))
 			return
 		}
 		delete(s.flows, cookie.Value)
-		s.setCookie(w, name, "", -1)
-		if f.mode == "add" {
-			respond(w, 200, map[string]bool{"ok": true})
+		if f.mode == "verify" && f.action == "add" {
+			// Rotate the challenge after consuming the proof, before issuing a new seed.
+			s.beginFactorFlow(w, r, factorFlow{mode: "add", passwordHash: f.passwordHash, browser: f.browser}, owner)
 			return
 		}
-		s.ensureRetryCookie(w, r)
-		s.setCookie(w, s.sessionCookieName(), raw, 86400)
+		s.setCookie(w, name, "", -1)
+		switch f.mode {
+		case "reset":
+			s.endOwnerSessions(w, raw)
+		case "claim", "login":
+			s.ensureRetryCookie(w, r)
+			s.setCookie(w, s.sessionCookieName(), raw, 86400)
+		default:
+			// Retire pending assertions and enrollment grants for the old factor set.
+			for token, pending := range s.flows {
+				if pending.userID == owner.ID {
+					delete(s.flows, token)
+				}
+			}
+		}
 		respond(w, 200, map[string]any{"ok": true, "recovery_codes": codes})
 	default:
 		http.NotFound(w, r)
 	}
 }
 
-// A used recovery code or TOTP step and its resulting session commit together.
-func (s *Store) saveVerification(f *factorFlow, owner ownerFactors, session Credential) error {
+// Commit the proof, the factor change and any new credential together.
+func (s *Store) saveVerification(f *factorFlow, owner ownerFactors, issued Credential) error {
 	data, err := json.Marshal(owner)
 	if err != nil {
 		return err
@@ -245,7 +305,11 @@ func (s *Store) saveVerification(f *factorFlow, owner ownerFactors, session Cred
 		return err
 	}
 	defer tx.Rollback()
-	if f.mode == "claim" {
+	if f.mode == "reset" {
+		if err := resetOwner(tx, f, string(data)); err != nil {
+			return err
+		}
+	} else if f.mode == "claim" {
 		result, err := tx.Exec(`DELETE FROM records WHERE kind='credential' AND id=? AND json_extract(data,'$.kind')='setup'`, f.claim.ID)
 		if err != nil {
 			return err
@@ -265,8 +329,8 @@ func (s *Store) saveVerification(f *factorFlow, owner ownerFactors, session Cred
 	} else if _, err = tx.Exec(`UPDATE records SET data=? WHERE kind='settings' AND id='owner-factors'`, string(data)); err != nil {
 		return err
 	}
-	if session.ID != "" {
-		if err = insertCredential(tx, session); err != nil {
+	if issued.ID != "" {
+		if err = insertCredential(tx, issued); err != nil {
 			return err
 		}
 	}
@@ -284,7 +348,7 @@ func (s *Server) webAuthn() (*webauthn.WebAuthn, error) {
 }
 
 func (s *Server) startFactor(w http.ResponseWriter, f *factorFlow, owner ownerFactors, method string) {
-	enroll := f.mode != "login"
+	enroll := f.enrolling()
 	switch method {
 	case "totp":
 		if !enroll {
@@ -349,7 +413,7 @@ func totpStep(code, seed string, last int64, now time.Time) (int64, bool) {
 }
 
 func (s *Server) verifyFactor(w http.ResponseWriter, r *http.Request, f *factorFlow, owner *ownerFactors, method string) bool {
-	enroll := f.mode != "login"
+	enroll := f.enrolling()
 	switch method {
 	case "totp", "recovery":
 		var in struct {
@@ -368,10 +432,6 @@ func (s *Server) verifyFactor(w http.ResponseWriter, r *http.Request, f *factorF
 			scope := []byte("one/owner/totp/" + owner.ID)
 			seed, last := f.seed, int64(0)
 			if !enroll {
-				if !s.allowTOTP(time.Now()) {
-					fail(w, 429, errors.New("too many authenticator checks; wait a minute or use another method"))
-					return false
-				}
 				var err error
 				seed, err = s.Engine.Store.keys.Unseal(owner.Seed, scope)
 				if err != nil {
@@ -386,6 +446,13 @@ func (s *Server) verifyFactor(w http.ResponseWriter, r *http.Request, f *factorF
 					}
 					owner.LastStep = step
 					return true
+				}
+				if !enroll {
+					owner.failedTOTP(time.Now())
+					if err := s.Engine.Store.Put("settings", "owner-factors", owner); err != nil {
+						fail(w, 500, errors.New("could not save verification attempt"))
+						return false
+					}
 				}
 			}
 		}
@@ -404,6 +471,7 @@ func (s *Server) verifyFactor(w http.ResponseWriter, r *http.Request, f *factorF
 			key, err := wa.FinishRegistration(owner, *session, r)
 			if err == nil && !slices.ContainsFunc(owner.Passkeys, func(k webauthn.Credential) bool { return bytes.Equal(k.ID, key.ID) }) {
 				owner.Passkeys = append(owner.Passkeys, *key)
+				owner.markPasskeyUsed(key.ID)
 				return true
 			}
 		} else {
@@ -412,6 +480,7 @@ func (s *Server) verifyFactor(w http.ResponseWriter, r *http.Request, f *factorF
 				for i, k := range owner.Passkeys {
 					if bytes.Equal(k.ID, key.ID) {
 						owner.Passkeys[i] = *key
+						owner.markPasskeyUsed(key.ID)
 						return true
 					}
 				}
@@ -420,14 +489,4 @@ func (s *Server) verifyFactor(w http.ResponseWriter, r *http.Request, f *factorF
 	}
 	fail(w, 403, errors.New("verification failed; use a fresh code or try another method"))
 	return false
-}
-
-// Apply one owner's budget across password challenges and source addresses.
-func (s *Server) allowTOTP(now time.Time) bool {
-	s.otpChecks = slices.DeleteFunc(s.otpChecks, func(t time.Time) bool { return !t.After(now.Add(-time.Minute)) })
-	if len(s.otpChecks) >= 10 {
-		return false
-	}
-	s.otpChecks = append(s.otpChecks, now)
-	return true
 }
