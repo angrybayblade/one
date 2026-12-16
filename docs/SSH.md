@@ -57,13 +57,16 @@ Record the printed fingerprint over this trusted channel. Compare it with the da
 
 ## Reverse proxy and isolation
 
-The installer configures Caddy. A separately managed HTTPS proxy must route the exact dashboard host and path to the gateway's Unix socket. Give its worker group access to the gateway HTTP socket only. Keep the broker socket restricted to the controller and gateway. Preserve Authorization and X-One-Proof, overwrite X-One-Client-IP on controller requests, disable logging of headers and leave browser origin and cookie headers intact for rejection. For example, inside the dashboard's Nginx TLS server block use the following location.
+The installer configures Caddy. A separately managed HTTPS proxy must route the exact dashboard host and path to the gateway's Unix socket. Give its worker group access to the gateway HTTP socket only. Keep the broker socket restricted to the controller and gateway. Preserve Authorization and X-One-Proof, disable logging of headers and leave browser origin and cookie headers intact for rejection.
+
+On both controller and gateway requests, overwrite `X-One-Client-IP` with the direct peer address. When upgrading an existing Caddy configuration, add `header_up X-One-Client-IP {http.request.remote.host}` inside the gateway proxy block too. Otherwise clients can supply their own source address. For Nginx, use the following location inside the dashboard's TLS server block.
 
 ```nginx
 location = /api/v1/ssh/connect {
     proxy_pass http://unix:/run/one-ssh-gateway/http.sock:;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
+    proxy_set_header X-One-Client-IP $remote_addr;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_read_timeout 90s;
@@ -81,6 +84,7 @@ The gateway sees metadata and ciphertext volume. OpenSSH handles user authentica
 - Check `one ssh-config status`, `ssh -G playground.example.com` and `ssh-add -l`. Narrow conflicting wildcard proxy or hostname rules. Reinstall the configuration after relocating the CLI or key.
 - Check `systemctl status one one-ssh-gateway caddy` and guest SSH readiness. A broker outage closes established tunnels after at most four seconds without a heartbeat. Restarting the gateway requires reconnecting.
 - **Activity** shows recent metadata only. Retention defaults to 30 days and at most 2,000 records. Do not collect SSH traffic, authorization headers or connection tickets in diagnostics.
+- The controller counts failed device authentication and rejected ticket redemptions in memory. Owners can read `unauthenticated_rejections` from `GET /api/v1/ssh/sessions` since the last controller restart. Only these failures use the source budget. Approved devices sharing that address retain their own per-key limits. Rejected destinations requested with a valid device credential still appear in Activity.
 - Configure `ssh_limits` in the host JSON and restart the controller. Defaults are `device` 32, `host` 256, `timeout_seconds` 10, `source_per_minute` 600, `device_per_minute` 180 and `retention_days` 30. A login uses multiple requests. Tickets expire after 30 seconds and are consumed once. Established sessions have their own continuous authorization checks.
 
 See [OpenSSH host certificates](https://man.openbsd.org/ssh-keygen#CERTIFICATES), [client configuration](https://man.openbsd.org/ssh_config) and [OWASP WebSocket guidance](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html).

@@ -26,6 +26,9 @@ func receiveGuest(ctl *net.UnixConn) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if n == 0 && buf[0] == sshRateLimitedReply {
+		return nil, errSSHRate
+	}
 	msgs, err := unix.ParseSocketControlMessage(oob[:n])
 	if err != nil || len(msgs) != 1 {
 		return nil, errors.New("missing guest socket")

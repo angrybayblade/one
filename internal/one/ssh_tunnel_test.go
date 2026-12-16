@@ -93,6 +93,115 @@ func tunnelFixture(t *testing.T) (*Server, *enrolledDriver, Profile) {
 	return s, d, Profile{Endpoint: e.Config.Dashboard(), Identity: identity.Path, Token: token, Authority: e.authority.Public}
 }
 
+func sshStoreChanges(t *testing.T, s *Server) int64 {
+	t.Helper()
+	// The store uses a single SQLite connection. Check for writes even when
+	// pruning would otherwise leave the event count unchanged.
+	var changes int64
+	if err := s.Engine.Store.db.QueryRow("SELECT total_changes()").Scan(&changes); err != nil {
+		t.Fatal(err)
+	}
+	return changes
+}
+
+func TestSSHFailedAuthenticationIsMemoryOnly(t *testing.T) {
+	for _, mode := range []string{"direct", "tunnel"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _, p := tunnelFixture(t)
+			if mode == "direct" {
+				s.Engine.Config.SSHMode = mode
+				s.Engine.authority = nil
+			}
+			automation, _, err := s.issue("token", "automation", "", time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.auditSSH("connected", "playground", "approved")
+			before := sshStoreChanges(t, s)
+			for _, tc := range []struct{ method, path, token string }{
+				{"GET", "authority", ""},
+				{"POST", "challenge", automation},
+				{"POST", "tickets", randomToken()},
+			} {
+				r := httptest.NewRequest(tc.method, p.Endpoint+"/api/v1/ssh/"+tc.path, nil)
+				if tc.token != "" {
+					r.Header.Set("Authorization", "Bearer "+tc.token)
+				}
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, r)
+				if w.Code != http.StatusForbidden {
+					t.Fatalf("%s returned %d", tc.path, w.Code)
+				}
+			}
+			if s.ssh.unauthenticated.Load() != 3 || sshStoreChanges(t, s) != before {
+				t.Fatal("unauthenticated requests should change only in-memory counts")
+			}
+		})
+	}
+}
+
+func TestSSHSourcePressureDoesNotBlockDevices(t *testing.T) {
+	s, _, p := tunnelFixture(t)
+	s.Engine.Config.SSHLimits = SSHLimits{SourceRate: 1, DeviceRate: 2}
+	// Populate the bounded source table without making network requests.
+	for i := range sshRateCapacity + 1 {
+		s.sshFailureLimited(fmt.Sprint(i))
+	}
+	request := func(token string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("GET", p.Endpoint+"/api/v1/ssh/authority", nil)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("authority returned %d, want %d", w.Code, want)
+		}
+	}
+	request("", 403)
+	request("", 429)
+	request(p.Token, 200)
+	request(p.Token, 200)
+	request(p.Token, 429)
+	if len(s.ssh.failedSources.counts) > sshRateCapacity || len(s.ssh.devices.counts) != 1 || s.ssh.unauthenticated.Load() != sshRateCapacity+3 {
+		t.Fatal("source and device budgets were not isolated")
+	}
+	s.ssh.devices.reset = time.Time{}
+	request(p.Token, 200)
+	request("", 429)
+}
+
+func TestSSHInvalidRedemptionIsMemoryOnly(t *testing.T) {
+	s, _, p := tunnelFixture(t)
+	s.Engine.Config.SSHLimits.SourceRate = 1
+	gateway := startTestBroker(t, s)
+	s.auditSSH("revoked", "playground", "approved")
+	before := sshStoreChanges(t, s)
+	request := func(source, ticket string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("GET", p.Endpoint+connectPath, nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+		r.Header.Set("Authorization", "Bearer "+ticket)
+		r.Header.Set("X-One-Proof", "AQ==")
+		r.Header.Set("X-One-Client-IP", source)
+		w := httptest.NewRecorder()
+		gateway.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("gateway returned %d, want %d", w.Code, want)
+		}
+	}
+	cred, _ := s.credential(p.Token, "token", "")
+	ticket := s.ssh.issue(s.ssh.tickets, sshGrant{keyID: cred.KeyID})
+	request("192.0.2.1", ticket, 403) // invalid proof
+	request("192.0.2.1", ticket, 429) // consumed ticket
+	request("192.0.2.2", randomToken(), 403)
+	if s.ssh.unauthenticated.Load() != 3 || sshStoreChanges(t, s) != before {
+		t.Fatal("invalid redemption reached persistent activity")
+	}
+}
+
 func TestSSHProofAndTickets(t *testing.T) {
 	s, d, p := tunnelFixture(t)
 	post := func(path, token string, body any, want int, out any) {
@@ -112,8 +221,19 @@ func TestSSHProofAndTickets(t *testing.T) {
 	host := map[string]string{"host": "playground.example.com"}
 	token, _, _ := s.issue("token", "automation", "", time.Hour)
 	post("challenge", token, host, 403, nil)
-	for _, bad := range []string{"10.45.0.2", "playground.example.com:22", "foo.example.com", "one.example.com", "playground.other.com", "x;echo.example.com"} {
+	invalidHosts := []string{"10.45.0.2", "playground.example.com:22", "foo.example.com", "one.example.com", "playground.other.com", "x;echo.example.com"}
+	for _, bad := range invalidHosts {
 		post("challenge", p.Token, map[string]string{"host": bad}, 403, nil)
+	}
+	events, err := records[sshEvent](s.Engine.Store, "ssh-event")
+	if err != nil || len(events) != len(invalidHosts) {
+		t.Fatal("expected only authenticated rejections", events, err)
+	}
+	cred, ok := s.credential(p.Token, "token", "")
+	for _, event := range events {
+		if !ok || event.Device != cred.ID || event.Event != "rejected" {
+			t.Fatal("unexpected activity", event)
+		}
 	}
 	var q sshQuestion
 	post("challenge", p.Token, host, 200, &q)
@@ -299,6 +419,9 @@ func TestNativeSSHTunnel(t *testing.T) {
 		t.Skip("needs patched OpenSSH")
 	}
 	s, d, p := tunnelFixture(t)
+	// Valid authorization and redemption still work behind a throttled address.
+	s.Engine.Config.SSHLimits.SourceRate = 1
+	s.sshFailureLimited("127.0.0.1")
 	// The test replaces DNS and the provider's private TCP route only. The native
 	// client negotiates SSH through TLS, the Unix broker, and a passed descriptor.
 	guest, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -390,17 +513,30 @@ func TestNativeSSHTunnel(t *testing.T) {
 	}
 }
 
-func startTestGateway(t *testing.T, s *Server, p Profile) fleetFiles {
+func startTestBroker(t *testing.T, s *Server) sshGateway {
+	t.Helper()
 	sock := filepath.Join("/tmp", id("one")+".sock")
 	l, err := listenSSH(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	go s.broker(ctx, l)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.broker(ctx, l)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return sshGateway{sock}
+}
+
+func startTestGateway(t *testing.T, s *Server, p Profile) fleetFiles {
 	mux := http.NewServeMux()
-	mux.Handle(connectPath, sshGateway{sock})
+	gateway := startTestBroker(t, s)
+	mux.HandleFunc(connectPath, func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-One-Client-IP", "127.0.0.1")
+		gateway.ServeHTTP(w, r)
+	})
 	mux.Handle("/", s)
 	site := httptest.NewTLSServer(mux)
 	t.Cleanup(site.Close)
@@ -408,7 +544,10 @@ func startTestGateway(t *testing.T, s *Server, p Profile) fleetFiles {
 	os.WriteFile(tlsFile, site.Certificate().Raw, 0600)
 	t.Setenv("ONE_TEST_SSH_TLS", tlsFile)
 	t.Setenv("ONE_TEST_SSH_LISTENER", site.Listener.Addr().String())
-	f, _ := profileFleet(p)
+	f, err := profileFleet(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err = f.configure(p, true); err != nil {
 		t.Fatal(err)
 	}

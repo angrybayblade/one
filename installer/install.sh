@@ -120,7 +120,9 @@ if [ "$mode" != direct ]; then
         host one.$domain
         path /api/v1/ssh/connect
     }
-    reverse_proxy @ssh unix//run/one-ssh-gateway/http.sock
+    reverse_proxy @ssh unix//run/one-ssh-gateway/http.sock {
+        header_up X-One-Client-IP {http.request.remote.host}
+    }
 CADDY
 fi
 cat >> /etc/caddy/Caddyfile <<'CADDY'

@@ -29,15 +29,19 @@ var devSSHProxy = &httputil.ReverseProxy{
 		r.Out.URL.Scheme = "http"
 		r.Out.URL.Host = "one.localhost"
 		r.Out.Host = "one.localhost"
+		r.Out.Header.Set("X-One-Client-IP", "127.0.0.1")
 	},
 	Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", gatewaySocket)
 	}},
 }
 
+// A successful broker reply carries a socket. This reply carries no descriptor.
+const sshRateLimitedReply byte = 2
+
 type redemption struct {
-	Dashboard, Ticket string
-	Proof             []byte
+	Dashboard, Ticket, Source string
+	Proof                     []byte
 }
 
 func listenSSH(path string) (*net.UnixListener, error) {
@@ -100,8 +104,10 @@ func (s *Server) redeem(parent context.Context, control *net.UnixConn) {
 	}
 	h := &s.ssh
 	g, ok := h.consume(h.tickets, req.Ticket)
-	if !ok || !s.verifyProof(g, "redeem", req.Ticket, req.Proof) {
-		s.auditSSH("rejected", "", "")
+	if !ok || !s.verifyProof(g, "redeem", req.Ticket, req.Proof) || !s.live(g) {
+		if s.sshFailureLimited(req.Source) {
+			_, _ = control.Write([]byte{sshRateLimitedReply})
+		}
 		return
 	}
 	a := s.reserve(g, cancel)
@@ -180,11 +186,19 @@ func (gateway sshGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ctl.Close()
 	ctl.SetDeadline(time.Now().Add(10 * time.Second))
-	if json.NewEncoder(ctl).Encode(redemption{r.Host, ticket, proof}) != nil {
+	// The trusted ingress overwrites this header on the private Unix socket.
+	// Missing or invalid addresses share one failure bucket.
+	source := net.ParseIP(r.Header.Get("X-One-Client-IP")).String()
+	req := redemption{Dashboard: r.Host, Ticket: ticket, Proof: proof, Source: source}
+	if json.NewEncoder(ctl).Encode(req) != nil {
 		http.Error(w, "SSH controller unavailable", 503)
 		return
 	}
 	guest, err := receiveGuest(ctl.(*net.UnixConn))
+	if errors.Is(err, errSSHRate) {
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
 	if err != nil {
 		http.Error(w, "SSH authorization expired or rejected", 403)
 		return

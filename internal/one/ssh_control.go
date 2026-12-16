@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -95,8 +96,10 @@ type sshHub struct {
 	mu                  sync.Mutex
 	challenges, tickets map[string]sshGrant
 	active              map[string]*sshSession
-	minute              int64
-	rates               map[string]int
+	// Untrusted addresses never compete for space with approved keys.
+	failedSources   sshRateWindow
+	devices         sshRateWindow
+	unauthenticated atomic.Uint64
 }
 
 func (s *Server) registerSSH(m *http.ServeMux) {
@@ -110,19 +113,43 @@ func (s *Server) registerSSH(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/ssh/sessions", s.sshSessions)
 	m.HandleFunc("DELETE /api/v1/ssh/sessions/{id}", s.sshSessions)
 }
-func (h *sshHub) allow(key string, limit int) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if now := time.Now().Unix() / 60; now != h.minute || h.rates == nil {
-		h.rates = map[string]int{}
-		h.minute = now
+
+const sshRateCapacity = 8192
+
+type sshRateWindow struct {
+	mu     sync.Mutex
+	reset  time.Time
+	counts map[string]int
+}
+
+func (w *sshRateWindow) allow(key string, limit int) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if now := time.Now(); !now.Before(w.reset) {
+		w.counts = make(map[string]int)
+		w.reset = now.Add(time.Minute)
 	}
-	if len(h.rates) >= 8192 && h.rates[key] == 0 {
+	if w.counts[key] >= limit {
 		return false
 	}
-	h.rates[key]++
-	return h.rates[key] <= limit
+	if len(w.counts) >= sshRateCapacity && w.counts[key] == 0 {
+		// Bound memory without denying every previously unseen key.
+		for old := range w.counts {
+			delete(w.counts, old)
+			break
+		}
+	}
+	w.counts[key]++
+	return true
 }
+
+// Count failed authentication without writing an event or pruning history.
+// Only consult the source budget after authentication has failed.
+func (s *Server) sshFailureLimited(source string) bool {
+	s.ssh.unauthenticated.Add(1)
+	return !s.ssh.failedSources.allow(source, s.Engine.Config.limits().SourceRate)
+}
+
 func (h *sshHub) issue(pool map[string]sshGrant, g sshGrant) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -150,6 +177,9 @@ func (h *sshHub) consume(pool map[string]sshGrant, raw string) (sshGrant, bool) 
 }
 
 func (s *Server) auditSSH(event, machine, device string) {
+	if device == "" {
+		return
+	}
 	now := time.Now().UTC()
 	store := s.Engine.Store
 	store.Put("ssh-event", id("event"), sshEvent{machine, device, event, now})
@@ -203,11 +233,16 @@ func (s *Server) sshSessions(w http.ResponseWriter, r *http.Request) {
 	if a := s.Engine.authority; a != nil {
 		fp = ssh.FingerprintSHA256(a.PublicKey())
 	}
-	respond(w, 200, map[string]any{"sessions": sessions, "events": events, "last": last, "authority": fp, "mode": s.Engine.Config.mode(), "available": fp != "" && gatewayAvailable()})
+	respond(w, 200, map[string]any{
+		"sessions": sessions, "events": events, "last": last, "authority": fp,
+		"mode": s.Engine.Config.mode(), "available": fp != "" && gatewayAvailable(),
+		"unauthenticated_rejections": h.unauthenticated.Load(),
+	})
 }
 
 var errReauth = errors.New("SSH device unavailable or revoked; run one login with an approved SSH key")
 var errSSH = errors.New("SSH destination unavailable")
+var errSSHRate = errors.New("too many failed SSH requests")
 
 func nonBrowser(r *http.Request) bool {
 	return r.Header.Values("Origin") == nil && r.Header.Values("Cookie") == nil && r.Header.Values("Sec-Fetch-Site") == nil && r.Header.Values("Sec-Fetch-Mode") == nil && r.URL.RawQuery == ""
@@ -215,19 +250,21 @@ func nonBrowser(r *http.Request) bool {
 func (s *Server) authorizeSSH(w http.ResponseWriter, r *http.Request) {
 	e := s.Engine
 	h := &s.ssh
-	limits := e.Config.limits()
-	if !h.allow("src:"+s.clientIP(r), limits.SourceRate) {
-		fail(w, 429, errors.New("too many SSH requests"))
-		return
-	}
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	cred, valid := s.credential(raw, "token", "")
-	if !nonBrowser(r) || !ok || !valid || !cred.Device || cred.KeyID == "" || e.authority == nil {
-		s.auditSSH("rejected", "", "")
-		fail(w, 403, errReauth)
+	var cred Credential
+	var valid bool
+	if e.authority != nil && nonBrowser(r) && ok && len(raw) == 64 {
+		cred, valid = s.credential(raw, "token", "")
+	}
+	if !valid || !cred.Device || cred.KeyID == "" {
+		if s.sshFailureLimited(s.clientIP(r)) {
+			fail(w, http.StatusTooManyRequests, errSSHRate)
+		} else {
+			fail(w, http.StatusForbidden, errReauth)
+		}
 		return
 	}
-	if !h.allow(cred.KeyID, limits.DeviceRate) {
+	if !h.devices.allow(cred.KeyID, e.Config.limits().DeviceRate) {
 		fail(w, 429, errors.New("too many device requests"))
 		return
 	}
@@ -345,9 +382,6 @@ func (s *Server) reserve(g sshGrant, cancel context.CancelFunc) *sshSession {
 func (s *Server) dialSSH(ctx context.Context, a *sshSession) (net.Conn, error) {
 	e := s.Engine
 	g := a.grant
-	if !s.live(g) {
-		return nil, errReauth
-	}
 	items, err := e.Backend.Inventory(ctx)
 	if err != nil {
 		return nil, errSSH
