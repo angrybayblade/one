@@ -47,7 +47,7 @@ func TestIncusCommandsCreateResizeAndReadiness(t *testing.T) {
 	dir := t.TempDir()
 	script := `#!/bin/sh
 set -eu
-shift 3
+if [ "$2" = query ]; then shift; else shift 3; test "$1" != query; fi
 printf '%s\n' "$*" >> "$ONE_TEST/calls"
 case "$1" in
  profile)
@@ -107,6 +107,9 @@ esac
 	}
 	if cfg.Devices["eth0"]["hwaddr"] != "02:6d:0a:2a:00:65" || !strings.Contains(cfg.Config["cloud-init.network-config"], "macaddress") {
 		t.Fatal("guest NIC is not matched by stable MAC")
+	}
+	if !strings.Contains(cfg.Config["cloud-init.network-config"], `"to":"0.0.0.0/0"`) {
+		t.Fatal("Debian cloud-init requires a CIDR for the default route")
 	}
 	if !strings.Contains(cfg.Config["cloud-init.user-data"], "resize_rootfs: true") {
 		t.Fatal("filesystem expansion missing")

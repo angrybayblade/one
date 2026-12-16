@@ -24,8 +24,10 @@ type providerDefinition struct {
 var providers = map[string]providerDefinition{
 	"incus": {
 		Label: "Incus / KVM", DocsURL: "https://linuxcontainers.org/incus/docs/main/",
-		Resize:  provider.ResizeStopped,
-		Open:    func(c Config, _ *Store) (provider.Driver, error) { return &Incus{PublicIP: c.PublicIP}, nil },
+		Resize: provider.ResizeStopped,
+		Open: func(c Config, _ *Store) (provider.Driver, error) {
+			return &Incus{PublicIP: c.PublicIP, Private: c.SSHMode == "tunnel"}, nil
+		},
 		Prepare: installer.Prepare, Firewall: installer.IncusFirewall,
 	},
 	"demo": {
@@ -89,6 +91,10 @@ func openEngine(c Config) (*Engine, error) {
 	}
 	engine := NewEngine(c, store, driver)
 	engine.definition = def
+	if err = engine.initSSH(); err != nil {
+		store.Close()
+		return nil, err
+	}
 	return engine, nil
 }
 

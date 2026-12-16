@@ -44,13 +44,19 @@ func TestProviderLifecycle(t *testing.T) {
 			}
 		}
 		providertest.Lifecycle(t, &Incus{PublicIP: host}, create, grown)
+		create.SSHHost = ""
+		create.SSHPort = 0
+		checkTunnelDriver(t, dir, &Incus{Private: true}, create)
+		if _, err := os.Stat(filepath.Join(dir, "sshproxy")); !os.IsNotExist(err) {
+			t.Fatal("tunnel published Incus proxy")
+		}
 	})
 }
 
 const incusLifecycleFixture = `#!/bin/sh
 set -eu
 cd "$ONE_FIXTURE"
-shift 3
+if [ "$2" = query ]; then shift; else shift 3; test "$1" != query; fi
 case "$1" in
 profile) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
 query) echo '{"cpu":{"total":8},"memory":{"total":34359738368}}' ;;
@@ -60,7 +66,11 @@ init) test ! -e state; cat > init.json
       echo Stopped > state; echo 1 > cpu; echo 1024MiB > mem; echo 10GiB > disk ;;
 start) echo Running > state ;;
 stop) echo Stopped > state ;;
-exec) cat >/dev/null ;;
+exec) case "$*" in
+ *ssh_host_ed25519_key.pub) cat host.pub ;;
+ *one-host-cert.pub*) cat > host-cert.pub ;;
+ *) cat >/dev/null ;;
+ esac ;;
 delete) rm state ;;
 list) if test ! -f state; then echo '[]'; exit; fi
       printf '[{"name":"plug-test","status":"%s","expanded_config":{"user.one.id":"vm-test","limits.cpu":"%s","limits.memory":"%s","user.metalfleet.ssh-port":"2201"},"expanded_devices":{"root":{"size":"%s"},"eth0":{"ipv4.address":"10.42.0.101"}}}]' "$(cat state)" "$(cat cpu)" "$(cat mem)" "$(cat disk)" ;;
@@ -227,5 +237,43 @@ func TestLegacyDemoInventoryMigration(t *testing.T) {
 	all, err := e.Backend.Inventory(t.Context())
 	if err != nil || len(all) != 0 {
 		t.Fatal("deleted runtime was resurrected", err)
+	}
+}
+
+func checkTunnelDriver(t *testing.T, dir string, d provider.Driver, change provider.Change) {
+	t.Helper()
+	ctx := t.Context()
+	pub := testPublicKey(t)
+	if err := os.WriteFile(filepath.Join(dir, "host.pub"), []byte(pub), 0600); err != nil {
+		t.Fatal(err)
+	}
+	change.Action = provider.Create
+	n, err := d.Apply(ctx, change)
+	if err != nil || n.SSHHost != "" || n.SSHPort != 0 || n.IP != change.IP {
+		t.Fatal("private allocation", n, err)
+	}
+	if err = d.SyncKeys(ctx, change.Machine, []string{testPublicKey(t)}); err != nil {
+		t.Fatal(err)
+	}
+
+	enrollment := d.(provider.HostEnrollment)
+	got, err := enrollment.HostKey(ctx, change.Machine)
+	if err != nil || strings.TrimSpace(got) != pub {
+		t.Fatal("enrollment", err)
+	}
+	if err = enrollment.InstallCertificate(ctx, change.Machine, "certificate"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "host-cert.pub"))
+	if err != nil || string(raw) != "certificate" {
+		t.Fatal("certificate delivery", err)
+	}
+	other := change.Machine
+	other.ID = "substituted"
+	if _, err = enrollment.HostKey(ctx, other); err == nil {
+		t.Fatal("read mismatched identity")
+	}
+	if err = enrollment.InstallCertificate(ctx, other, "other"); err == nil {
+		t.Fatal("installed on mismatched identity")
 	}
 }

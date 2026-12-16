@@ -1,12 +1,14 @@
 #!/bin/sh
 set -eu
 if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
-    ufw allow 2201:2299/tcp comment "One guest SSH"
+    if [ "${ONE_SSH_MODE:-direct}" != tunnel ]; then
+        ufw allow 2201:2299/tcp comment "One guest SSH"
+        ufw route allow out on mfbr0 proto tcp to any port 22 comment "One guest SSH forwarding"
+    fi
     ufw allow in on mfbr0 proto tcp to any port 7443 comment "One credential egress"
     ufw allow in on mfbr0 to any port 53 comment "One guest DNS"
     ufw allow in on mfbr0 proto udp to any port 67 comment "One guest DHCP"
     ufw route allow in on mfbr0 comment "One guest egress"
-    ufw route allow out on mfbr0 proto tcp to any port 22 comment "One guest SSH forwarding"
 fi
 cat > /etc/one/provider-input.nft <<'NFT'
         # Permit responses to host-initiated connections to guest apps.

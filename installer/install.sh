@@ -34,8 +34,11 @@ sh ./prepare.sh "$@"
 touch /etc/one/installer-owned
 stage packages
 apt-get update </dev/null
-apt-get install -y caddy nftables curl </dev/null
+apt-get install -y caddy nftables curl python3 </dev/null
 stage deploy
+mode=$(python3 -c 'import json;print(json.load(open("config.json")).get("ssh_mode","direct"))')
+domain=$(python3 -c 'import json;print(json.load(open("config.json"))["domain"])')
+sh ./ssh-gateway.sh "$mode" one.service
 mkdir -p /etc/one /var/lib/one /opt/one/releases
 chmod 700 /etc/one /var/lib/one
 release=$(sha256sum one | cut -c1-16)
@@ -48,6 +51,17 @@ install -m 0755 one "$release_dir/one"
 cp -R web "$release_dir/"
 if [ -d providers ]; then
     cp -R providers "$release_dir/"
+fi
+# Package preparation can take minutes. Freeze the old controller and check
+# the verified fleet again before changing release, configuration or routing.
+if [ "$mode" = tunnel ] && [ -f verified-ssh.json ]; then
+    systemctl stop one.service
+    if ! ./one check-install --candidate config.json --existing /etc/one/config.json --require-providers; then
+        systemctl start one.service
+        fail 'SSH cutover preflight failed. Kept migration mode.'
+    fi
+fi
+if [ -d providers ]; then
     export ONE_PROVIDER_DIR="$release_dir/providers"
 fi
 # The release ID includes the binary; source builds inject the dashboard hash.
@@ -64,7 +78,7 @@ fi
 # The hook supplies guest-specific firewall rules and service dependencies.
 : > /etc/one/provider-input.nft
 : > /etc/one/provider-chains.nft
-sh ./provider-firewall.sh
+ONE_SSH_MODE="$mode" sh ./provider-firewall.sh
 sh ./setup-firewall.sh
 cat > /etc/systemd/system/one.service <<'UNIT'
 [Unit]
@@ -99,6 +113,17 @@ https:// {
     tls {
         on_demand
     }
+CADDY
+if [ "$mode" != direct ]; then
+    cat >> /etc/caddy/Caddyfile <<CADDY
+    @ssh {
+        host one.$domain
+        path /api/v1/ssh/connect
+    }
+    reverse_proxy @ssh unix//run/one-ssh-gateway/http.sock
+CADDY
+fi
+cat >> /etc/caddy/Caddyfile <<'CADDY'
     reverse_proxy 127.0.0.1:7080 {
         header_up X-One-Client-IP {http.request.remote.host}
     }
@@ -116,6 +141,10 @@ systemctl daemon-reload
 systemctl enable one-firewall.service one.service caddy.service
 systemctl restart one-firewall.service
 systemctl restart one.service
+if [ "$mode" != direct ]; then
+    systemctl enable one-ssh-gateway.service
+    systemctl restart one-ssh-gateway.service
+fi
 systemctl restart caddy.service
 stage ready
 cat bootstrap.json >&3

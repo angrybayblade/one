@@ -73,8 +73,9 @@ func browserLogin(ctx context.Context, profile Profile, keyPath string, skipKey 
 	defer cancel()
 	for {
 		var result struct {
-			Status string `json:"status"`
-			Token  string `json:"token"`
+			Status    string `json:"status"`
+			Token     string `json:"token"`
+			Authority string `json:"authority"`
 		}
 		if err = a.Call(ctx, "POST", "/device/poll", map[string]string{"device_code": request.DeviceCode}, &result); err != nil {
 			return profile, err
@@ -91,6 +92,7 @@ func browserLogin(ctx context.Context, profile Profile, keyPath string, skipKey 
 				profile.Identity = identity.Path
 			}
 			profile.Token = result.Token
+			profile.Authority = result.Authority
 			return profile, nil
 		case "denied":
 			return profile, errors.New("device request denied by the owner; no profile or local key was changed")

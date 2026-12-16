@@ -189,7 +189,16 @@ func TestCLIKeyApprovalGenerationAndDeduplication(t *testing.T) {
 func TestGuestAccessFileReplacement(t *testing.T) {
 	dir := t.TempDir()
 	sshDir := filepath.Join(dir, "ssh")
-	script := strings.NewReplacer("/etc/ssh", sshDir, "/usr/sbin/sshd -t", "true", "systemctl reload ssh", "true").Replace(syncKeysScript)
+	if err := os.MkdirAll(sshDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(sshDir, "sshd_config")
+	if err := os.WriteFile(cfg, []byte("PasswordAuthentication no\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer("/etc/ssh", sshDir, "/usr/sbin/sshd -t", "true",
+		"/usr/sbin/sshd -T", "printf 'authorizedkeysfile "+sshDir+"/one_authorized_keys\\n'",
+		"systemctl reload ssh", "true").Replace(syncKeysScript)
 	key := testPublicKey(t)
 	for _, desired := range []string{key + "\n", "\n"} {
 		cmd := exec.Command("sh", "-c", script)
@@ -200,6 +209,15 @@ func TestGuestAccessFileReplacement(t *testing.T) {
 		actual, err := os.ReadFile(filepath.Join(sshDir, "one_authorized_keys"))
 		if err != nil || string(actual) != desired {
 			t.Fatal(string(actual), err)
+		}
+	}
+	raw, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, directive := range []string{"Include " + sshDir + "/sshd_config.d/00-one-*.conf", "UsePAM yes", "Subsystem sftp internal-sftp", "PasswordAuthentication no"} {
+		if strings.Count(string(raw), directive) != 1 {
+			t.Fatalf("unexpected sshd config after repeated key sync: %s", raw)
 		}
 	}
 	config, err := os.ReadFile(filepath.Join(sshDir, "sshd_config.d", "00-one-access.conf"))

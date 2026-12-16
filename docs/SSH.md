@@ -1,0 +1,86 @@
+# Hostname SSH
+
+A new Incus, Firecracker or QEMU installation defaults to `tunnel`. The workstation reaches the dashboard over HTTPS and WSS on 443. The controller connects to the guest's private IPv4 address on port 22. Keep the host's own administration port reachable separately.
+
+## Connect a workstation
+
+Use a patched OpenSSH client (minimum 9.6) on macOS or Linux. Install the One CLI in a stable location. Use a local private key or load a passphrase-protected key into your SSH agent. For agent use, keep its public key on disk and pass its path with `--key`.
+
+```sh
+one login --endpoint https://one.example.com
+one ssh-config status
+one up playground
+ssh playground.example.com
+ssh playground.example.com 'uname -a'
+one ssh playground -- whoami
+scp ./app.tar.gz playground.example.com:~/
+sftp playground.example.com
+rsync -av ./project/ playground.example.com:~/project/
+ssh -N -L 3000:localhost:3000 playground.example.com
+```
+
+Approve the displayed device code and public key in the owner dashboard. Compare the fleet fingerprint with **Settings → SSH access**. Accept the prompt to add an Include at the start of your SSH config. For VS Code Remote SSH, select the same OpenSSH executable and connect to `playground.example.com`. Install rsync on both ends for file synchronization.
+
+If you declined or enrolled noninteractively, use `one ssh-config install` to opt in. `one ssh NAME` uses an isolated configuration and works without adding an Include. `one ssh-config remove` removes the Include, managed config, revocations and proxy credential for the selected fleet. It retains the trust pin and your regular CLI profile. Use separate `ONE_PROFILE` files to manage multiple fleets. Each hostname uses its own saved fleet credentials under `~/.ssh/one/` independently of the current CLI profile.
+
+Existing password and second-factor approval still apply. Automation tokens and keyless profiles cannot open tunnels. Use `one start NAME` for stopped guests. A revoked or expired workstation needs a new browser login. After device loss, revoke the key in Settings to invalidate **all** credentials for that key. Revoking one token affects only that credential. Changing the owner password, signing out everywhere or completing recovery revokes all tunnels. Signing out of a browser leaves approved devices alone. End a connection under **Network → SSH gateway**. Detached processes may continue in the VM.
+
+## Install and migrate
+
+Build matching CLI and Linux bundles with `make release`. Follow [host and DNS setup](DEPLOYMENT.md). For a new host, use the desired built-in provider.
+
+```sh
+one up playground --host root@HOST --domain example.com --provider firecracker --ssh-mode tunnel
+```
+
+Existing installations retain their mode when the flag is omitted. Older configurations without a mode use direct access. Generic v1 drivers continue to use direct endpoints.
+
+1. Keep a host administration session available. Back up the controller data, provider state, configuration and guest disks. Record the current endpoints with `one list --json`.
+2. Repeat the installation command with the same host, provider and domain and **`--ssh-mode migration`**. Use an existing machine name. This deploys the separate gateway, provisions the authority and preserves direct forwarding. Running guests enroll through their provider. Stopped guests enroll on their next start. Start any legacy Incus guest that still lacks an immutable One ID.
+3. Use `one login` or `one ssh-config install` on each device. Test a real SSH command, file transfer and port forwarding. Verify the active connection in Network. Finish pending VM operations before proceeding.
+4. Repeat the install with **`--ssh-mode tunnel`**. The installer tests a real SSH session through the migration profile and checks fleet identities, running guest readiness and pending enrollment paths. It removes managed Incus proxies or replaces One's TAP NAT rules, checks host administration and probes prior endpoints. Also test from each network that used to reach the guest ports. Remove obsolete upstream firewall exceptions.
+5. If interrupted, inspect `/etc/one/config.json` and re-run the installer in the recorded mode. To roll back deliberately, repeat the installation with **`--ssh-mode direct`** and use `one ssh-config remove` on workstations. Existing disks and VM identities remain in place. The driver restores publication after key synchronization. Guest certificates can remain installed. A failed connection never switches modes.
+
+## Trust and rotation
+
+The controller stores its Ed25519 signing seed in `ssh-host-ca.seed` in the data directory, separate from egress secrets. Back it up securely together with the database and its serial counter. The Incus agent or the pinned TAP provisioning channel supplies the public host key. One signs only the exact guest hostname, renews 24-hour certificates within six hours of expiry and reissues them on managed boots. The proxy refreshes the OpenSSH revocation file before each connection. A deleted machine's old credentials cannot address a replacement with the same name.
+
+For planned CA rotation, back up the data directory, then use the host administration channel. This interrupts tunnels.
+
+```sh
+sudo systemctl stop one.service
+sudo /opt/one/current/one ssh-ca rotate --config /etc/one/config.json
+sudo systemctl start one.service
+```
+
+Record the printed fingerprint over this trusted channel. Compare it with the dashboard after restart. If rotation was interrupted with a mismatched seed, keep the service stopped and repeat the rotation to produce a fresh matched pair. On each workstation, after verifying the new fingerprint, remove the managed integration, move the old `~/.ssh/one/example.com.known_hosts` aside and repeat browser login. Investigate any unexpected pin or guest key change before reconnecting.
+
+## Reverse proxy and isolation
+
+The installer configures Caddy. A separately managed HTTPS proxy must route the exact dashboard host and path to the gateway's Unix socket. Give its worker group access to the gateway HTTP socket only. Keep the broker socket restricted to the controller and gateway. Preserve Authorization and X-One-Proof, overwrite X-One-Client-IP on controller requests, disable logging of headers and leave browser origin and cookie headers intact for rejection. For example, inside the dashboard's Nginx TLS server block use the following location.
+
+```nginx
+location = /api/v1/ssh/connect {
+    proxy_pass http://unix:/run/one-ssh-gateway/http.sock:;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 90s;
+    proxy_buffering off;
+    access_log off;
+}
+```
+
+Route dashboard API requests to the controller as usual. The stock installer still requires its own ingress and an assigned public IPv4. NAT and existing Nginx provisioning are separate deployment work.
+
+The gateway sees metadata and ciphertext volume. OpenSSH handles user authentication, commands and data. The controller, hypervisor and host administrator are trusted. Neither SSH nor this gateway protects guest memory or storage from a malicious host.
+
+## Diagnostics and limits
+
+- Check `one ssh-config status`, `ssh -G playground.example.com` and `ssh-add -l`. Narrow conflicting wildcard proxy or hostname rules. Reinstall the configuration after relocating the CLI or key.
+- Check `systemctl status one one-ssh-gateway caddy` and guest SSH readiness. A broker outage closes established tunnels after at most four seconds without a heartbeat. Restarting the gateway requires reconnecting.
+- **Activity** shows recent metadata only. Retention defaults to 30 days and at most 2,000 records. Do not collect SSH traffic, authorization headers or connection tickets in diagnostics.
+- Configure `ssh_limits` in the host JSON and restart the controller. Defaults are `device` 32, `host` 256, `timeout_seconds` 10, `source_per_minute` 600, `device_per_minute` 180 and `retention_days` 30. A login uses multiple requests. Tickets expire after 30 seconds and are consumed once. Established sessions have their own continuous authorization checks.
+
+See [OpenSSH host certificates](https://man.openbsd.org/ssh-keygen#CERTIFICATES), [client configuration](https://man.openbsd.org/ssh_config) and [OWASP WebSocket guidance](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html).

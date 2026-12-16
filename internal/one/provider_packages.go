@@ -63,7 +63,7 @@ func packagedDefinition(name string, p driverPackage, prepare, firewall []byte) 
 				return nil, fmt.Errorf("%s driver must be executable", name)
 			}
 			if p.builtin {
-				return provider.NewManagedTAPExecutable(path, name, c.PublicIP, c.DataDir), nil
+				return provider.NewTAPDriver(path, name, c.PublicIP, c.DataDir, c.SSHMode == "tunnel"), nil
 			}
 			return provider.NewExecutable(path, name, c.PublicIP, c.DataDir, p.manifest.PlanNetwork), nil
 		}}

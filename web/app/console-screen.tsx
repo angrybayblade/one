@@ -99,6 +99,8 @@ type VM = {
   ssh_port: number;
   private_ip: string;
   ssh_command: string;
+  ssh_destination?: string;
+  ssh_ready?: boolean;
   http_port: number;
   visibility: string;
   url: string;
@@ -121,7 +123,15 @@ type Key = {
   public_key: string;
   fingerprint?: string;
 };
-type Token = { id: string; name: string; expires: string };
+type Token = { key_id?: string; id: string; name: string; expires: string };
+type Gateway = {
+  mode: "direct" | "migration" | "tunnel";
+  available: boolean;
+  authority: string;
+  sessions: { id: string; machine: string; device: string; credential: string; started: string }[];
+  events: { machine: string; device: string; event: string; time: string }[];
+  last: Record<string, string>;
+};
 type Host = {
   version: string;
   provider: string;
@@ -469,6 +479,7 @@ function useFleetData() {
   const [host, setHost] = useState<Host | null>(null);
   const [ops, setOps] = useState<Operation[]>([]);
   const [keys, setKeys] = useState<Key[]>([]);
+  const [gateway, setGateway] = useState<Gateway | null>(null);
   const [tokens, setTokens] = useState<Token[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -495,12 +506,14 @@ function useFleetData() {
           api<Operation[]>("/operations"),
           api<Key[]>("/keys"),
           api<Token[]>("/tokens"),
+          api<Gateway>("/ssh/sessions"),
         ]);
         setVMs(results[0]);
         setHost(results[1]);
         setOps(results[2]);
         setKeys(results[3]);
         setTokens(results[4]);
+        setGateway(results[5]);
         setConnectionError("");
       } catch (e) {
         setConnectionError((e as Error).message);
@@ -546,6 +559,7 @@ function useFleetData() {
     setOps,
     keys,
     tokens,
+    gateway,
     error,
     setError,
     loading,
@@ -601,6 +615,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
     setOps,
     keys,
     tokens,
+    gateway,
     error,
     setError,
     loading,
@@ -1316,14 +1331,19 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                 </div>
                 <div className="detail-columns">
                   <div>
-                    <span className="field-label">CONNECT OVER SSH</span>
+                    <span className="field-label">
+                      CONNECT OVER SSH
+                      {active.ssh_destination && <span className="ssh-state" data-ready={active.ssh_ready}>{active.ssh_ready ? "Ready" : active.state === "stopped" ? "Stopped" : "Unavailable"}</span>}
+                    </span>
                     <div className="code-copy">
-                      <code>{`one ssh ${active.name}`}</code>
-                      <Copy value={`one ssh ${active.name}`} />
+                      <code>{active.ssh_destination ? active.ssh_command : `one ssh ${active.name}`}</code>
+                      <Copy value={active.ssh_destination ? active.ssh_command : `one ssh ${active.name}`} />
                     </div>
                   </div>
                   <small className="muted">
-                    {session.demo
+                    {active.ssh_destination && active.ssh_ready ? (
+                      <span>Encrypted tunnel · Approved devices<br /><code>one ssh {active.name}</code></span>
+                    ) : session.demo
                       ? "Guest SSH is available on an installed host."
                       : !keys.length
                         ? "Connect your CLI once to enable SSH access."
@@ -1422,7 +1442,53 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                   </AppRouteForm>
                 ))}
               </SteelPanel>
+              {gateway && (
+                <SteelPanel surface={leadMaterial} className="fleet-panel ssh-gateway" label="SSH gateway">
+                  <div className="fleet-heading">
+                    <h2><Terminal size={16} />SSH gateway</h2>
+                    <span className="muted small">
+                      {gateway.mode === "direct" ? "Direct SSH" : <>
+                        {gateway.mode === "migration" ? "Migration" : "Tunnel"} · {gateway.available ? "Online" : "Offline"} · {gateway.sessions.length} active
+                      </>}
+                    </span>
+                  </div>
+                  {gateway.sessions.map((connection) => (
+                    <div className="credential-row" key={connection.id}>
+                      <Terminal size={16} />
+                      <div>
+                        <strong>{connection.machine}</strong>
+                        <small>{tokens.find(t => t.id === connection.credential)?.name || "Approved device"} · {Math.max(0, Math.floor((Date.now() - Date.parse(connection.started)) / 60000))} min</small>
+                      </div>
+                      <button className="access-button" onClick={async () => {
+                        try {
+                          await api("/ssh/sessions/" + connection.id, "DELETE");
+                          await load();
+                        } catch (e) { setError((e as Error).message); }
+                      }}>Disconnect</button>
+                    </div>
+                  ))}
+                </SteelPanel>
+              )}
             </>
+          )}
+          {tab === "activity" && !!gateway?.events.length && (
+            <SteelPanel className="fleet-panel routing-summary" label="SSH activity">
+              <header className="fleet-heading">
+                <h2><Terminal size={16} />SSH activity</h2>
+                <span className="muted small">Recent connections</span>
+              </header>
+              <div className="ssh-history">
+                {[...gateway.events].reverse().map((event, i) => (
+                  <div className="credential-row" key={event.time + i}>
+                    <Terminal size={16} />
+                    <div>
+                      <strong>{event.machine || "SSH"} · {event.event}</strong>
+                      <small>{tokens.find(t => t.id === event.device)?.name || (event.device ? "Former device" : "Unknown device")} · {date(event.time)}</small>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </SteelPanel>
           )}
           {tab === "activity" && (
             <SteelPanel className="fleet-panel">
@@ -1502,6 +1568,12 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                     />
                   </div>
                 </div>
+                {gateway?.authority && (
+                  <div className="credential-row">
+                    <ShieldCheck size={16} />
+                    <div><strong>Fleet host authority</strong><code>{gateway.authority}</code></div>
+                  </div>
+                )}
                 {!keys.length && (
                   <p className="section-description">
                     No approved devices yet.
@@ -1511,7 +1583,12 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                   <div className="credential-row" key={k.id}>
                     <KeyRound size={16} />
                     <div>
-                      <strong>{k.name}</strong>
+                      <strong>
+                        {k.name}
+                        {gateway?.authority && <small>
+                          {gateway.sessions.filter(s => s.device === k.id).length} active · {tokens.filter(t => t.key_id === k.id && gateway.last[t.id]).map(t => gateway.last[t.id]).sort().reverse().map(date)[0] || "Never connected"}
+                        </small>}
+                      </strong>
                       <code>
                         {k.fingerprint || `${k.public_key.slice(0, 42)}…`}
                       </code>
@@ -1559,7 +1636,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                   </div>
                 )}
                 <p className="section-description key-policy">
-                  Keys apply to every machine. Revoking a key blocks new connections now or at next start for stopped machines. Existing sessions stay open.
+                  Keys apply to every machine. {gateway?.authority ? "Revocation closes active tunnels. Detached processes may continue." : "Revoking a key blocks new connections now or at next start for stopped machines. Existing sessions stay open."}
                 </p>
                 <details className="manual-key">
                   <summary>Add a public key manually</summary>

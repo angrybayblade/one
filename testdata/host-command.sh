@@ -48,8 +48,17 @@ case "${0##*/}" in
         esac
         ;;
     incus)
-        [ "$1 $2 $3" = '--force-local --project default' ]
-        shift 3
+        [ "$1" = '--force-local' ]
+        shift
+        case "$1" in
+            query|admin) ;;
+            --project)
+                [ "$2" = default ]
+                shift 2
+                case "$1" in query|admin) exit 2 ;; esac
+                ;;
+            *) exit 2 ;;
+        esac
         case "$*" in
             'query /1.0') ;;
             'storage list -f csv -c n')

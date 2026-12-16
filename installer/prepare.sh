@@ -41,7 +41,7 @@ prepare() {
         apt-get install -y $packages </dev/null
     fi
     systemctl start incus.service
-    incus query /1.0 >/dev/null
+    command incus --force-local query /1.0 >/dev/null
 
     phase configure
     state=/var/lib/metal-fleet-installer
@@ -80,7 +80,7 @@ prepare() {
         printf '%s\n' "$pin" | grep -Eq '^[0-9a-f]{64}$' || fail 'Invalid pinned Incus image fingerprint.'
         image_config="  config: {user.one.image: '$pin'}"
     fi
-    incus admin init --preseed <<PRESEED
+    command incus --force-local admin init --preseed <<PRESEED
 storage_pools:
 - name: metal-fleet
   driver: dir

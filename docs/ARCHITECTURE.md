@@ -12,13 +12,13 @@ Browser / one CLI
         ├─ DNS provider → dashboard + wildcard A records
         └─ per-VM HTTP port (authenticated unless explicitly public)
 
-OpenSSH client → server IPv4:2201–2299 → Incus NAT proxy → guest:22
+OpenSSH → one ssh-proxy → Caddy (WSS 443) → isolated SSH gateway → guest:22
 VM outbound → mfbr0 DNS + NAT → public Internet
 ```
 
-The [VM provider contract](VM_PROVIDERS.md) covers capacity, complete inventory, lifecycle, and SSH access. App policy and TLS terminate in the controller and gateway. The diagram shows the Incus network. Firecracker and QEMU use per-VM TAP interfaces, IPv4 masquerading and SSH destination NAT.
+The [VM provider contract](VM_PROVIDERS.md) covers capacity, complete inventory, lifecycle, and SSH access. App policy and TLS terminate in the controller and gateway. The diagram shows the Incus network. Firecracker and QEMU use per-VM TAP interfaces and IPv4 masquerading. Only direct and migration modes publish guest ports via Incus proxies or TAP destination NAT.
 
-The server owns lifecycle reconciliation. The workstation uses SSH only for installation; subsequent commands use the HTTPS API. Each runtime stores the One machine ID and its SSH endpoint. SQLite records desired state before issuing runtime changes and commits operation completion with its VM update atomically. A single worker serializes runtime changes. Each VM may have only one active mutation. Incomplete operations resume after restart; failures remain visible and retryable rather than looping indefinitely.
+The server owns lifecycle reconciliation. The workstation uses host SSH for installation and the HTTPS API for fleet operations. Each runtime stores the One machine ID and its SSH endpoint. SQLite records desired state before issuing runtime changes and commits operation completion with its VM update atomically. A single worker serializes runtime changes. Each VM may have only one active mutation. Incomplete operations resume after restart; failures remain visible and retryable rather than looping indefinitely.
 
 Controller code and the guest runtime adapter are independent behind a lifecycle interface. This POC intentionally colocates them. The controller runs as root to reach the local Incus socket, capacity information, and installed DNS credential. Incus access is effectively privileged; do not give untrusted users access to One's administrator API.
 
@@ -44,7 +44,7 @@ One currently trusts a single fleet owner. Shared credential names are fleet-wid
 
 ## API
 
-All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error":"actionable message"}` with a non-2xx status. Fleet operations accept `Authorization: Bearer TOKEN` or a dashboard browser session. Browser cookies are not a CLI credential. A verified owner password and second factor authorize dashboard sessions and browser approval of CLI devices.
+All endpoints are under `/api/v1`. Responses are JSON except for the WebSocket upgrade. Failures return `{"error":"actionable message"}` with a non-2xx status. Fleet operations accept `Authorization: Bearer TOKEN` or a dashboard browser session. Browser cookies are not a CLI credential. A verified owner password and second factor authorize dashboard sessions and browser approval of CLI devices.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -73,6 +73,12 @@ All endpoints are under `/api/v1`. Responses are JSON. Failures return `{"error"
 | POST | `/vms/NAME/egress/sync` | Reapply the current public enrollment to the guest |
 | GET | `/operations` | Persistent operation history |
 | GET | `/operations/ID` | Status and failure detail |
+| GET | `/ssh/authority` | Return the pinned authority and the approved device key fingerprint |
+| POST | `/ssh/challenge` | Request a challenge for an enrolled hostname |
+| POST | `/ssh/tickets` | Exchange a signed challenge for a single-use ticket and current revocations |
+| GET | `/ssh/connect` | Upgrade to WebSocket with a ticket and fresh device signature |
+| GET | `/ssh/sessions` | List active tunnels and recent events in the owner session |
+| DELETE | `/ssh/sessions/ID` | Disconnect an active tunnel as the owner |
 | GET / POST | `/keys` | List approved SSH keys. Saving a key requires an owner browser session |
 | DELETE | `/keys/ID` | Owner browser session. Revoke the account key and its bound credentials, then synchronize guests |
 | GET / POST | `/tokens` | List metadata. Minting requires an owner browser session and shows the plaintext once |
@@ -97,27 +103,27 @@ Mutations return HTTP 202 and an operation:
 
 Poll `/operations/ID` until status is `succeeded` or `failed`. Failed operations include an error; an unsuccessful create may still have a recoverable Incus instance. Inspect and use start/delete rather than submitting another create under the same name.
 
-VM records include desired and observed states, allocated resources, private IP, stable SSH port/command, HTTP port, visibility, HTTPS URL, creation time, and last runtime error. Metrics in this POC report allocations and available host capacity, not guest CPU utilization or application health.
+VM records include desired and observed states, allocated resources, private IP, SSH mode, readiness, destination, command and optional published port, HTTP port, visibility, HTTPS URL, creation time, and last runtime error. Metrics in this POC report allocations and available host capacity, not guest CPU utilization or application health.
 
 After domain delegation, the controller publishes the dashboard and wildcard A records through the configured DNS adapter. Cloudflare is the default. Caddy issues certificates using HTTP/TLS ACME validation. [DNS provider contract](DNS_PROVIDERS.md)
 
 
 ## Local development
 
-`make dev` builds the Go CLI once and runs the demo backend at `127.0.0.1:7080` with `--dev-ui http://127.0.0.1:3001`. Next.js runs in development mode on the internal loopback port. Go handles `/api/v1/*` itself and proxies UI assets, page requests, and HMR websocket upgrades to Next.js. This keeps browser cookies, requests, and origin checks on the same public origin; no CORS relaxation or API-origin rewriting is needed.
+`make dev` builds the Go CLI once and runs the selected local backend at `127.0.0.1:7080` with `--dev-ui http://127.0.0.1:3001`. Next.js runs in development mode on the internal loopback port. Go handles `/api/v1/*` itself and proxies UI assets, page requests, and HMR websocket upgrades to Next.js. This keeps browser cookies, requests, and origin checks on the same public origin; no CORS relaxation or API-origin rewriting is needed.
 
-The dev frontend flag is deliberately excluded from saved configuration and accepted only for the loopback demo backend. Only its frontend responses get the development CSP needed by Next.js tooling. Production pages allow inline scripts by SHA-256 hash of the scripts in the installed page. API routes use a script policy restricted to the same origin. Static asset validation is skipped for this explicit dev mode, so a previous Next.js build is not required. The default installed-server behavior remains static export hosting.
+The dev frontend flag is deliberately excluded from saved configuration and accepted only on loopback for the demo or local Firecracker backend. Only its frontend responses get the development CSP needed by Next.js tooling. Production pages allow inline scripts by SHA-256 hash of the scripts in the installed page. API routes use a script policy restricted to the same origin. Static asset validation is skipped for this explicit dev mode, so a previous Next.js build is not required. The default installed-server behavior remains static export hosting.
 
 
 ## Managed SSH access
 
-During `one up --host`, the installer displays the workstation key’s SHA256 fingerprint and asks permission to register it over privileged host SSH. If needed, the CLI generates `~/.ssh/one_ed25519` locally. The install token is bound to the approved key. Use `--yes` to approve the installation prompt in automation or `--skip-ssh-key` for API-only access. On subsequent workstations, `one login` opens the owner’s browser to enter the code printed by the CLI and review the key. An existing API token can use a previously approved key. The CLI saves the local identity path for `one ssh NAME`. Private keys stay on the workstation.
+During `one up --host`, the installer displays the workstation key’s SHA256 fingerprint and asks permission to register it over privileged host SSH. If needed, the CLI generates `~/.ssh/one_ed25519` locally. The install token is bound to the approved key. Use `--yes` to approve the installation prompt in automation or `--skip-ssh-key` for API-only access. On subsequent workstations, `one login` opens the owner’s browser to enter the code printed by the CLI and review the key. Tunnels require a device credential and proof of possession of the approved key. The CLI saves the local identity path for `one ssh NAME`. Private keys stay on the workstation.
 
-Key registration is idempotent. All account keys, not just the first one, authorize the `fleet` account on every VM. The durable key list defines a revision; the worker synchronizes changed revisions after lifecycle operations and on its periodic reconciliation pass. Failures are retained as `access_error` and retried, with `access_status` exposed to the dashboard. Key mutations wake the worker. Stopped VMs remain pending until started through One. Sync is asynchronous and can wait behind an active lifecycle operation; do not treat key deletion as an instantaneous network cutoff. Existing SSH sessions are not terminated.
+Key registration is idempotent. All account keys, not just the first one, authorize the `fleet` account on every VM. The durable key list defines a revision; the worker synchronizes changed revisions after lifecycle operations and on its periodic reconciliation pass. Failures are retained as `access_error` and retried, with `access_status` exposed to the dashboard. Key mutations wake the worker. Stopped VMs remain pending until started through One. The controller revalidates tunnel authorization every second, independently of guest allowlist synchronization. Revocation closes affected tunnels. Existing direct sessions may stay open.
 
-Incus withdraws the public SSH proxy before a managed boot or allowlist update and publishes it after synchronization succeeds. Incus guest exec atomically replaces a root-owned `/etc/ssh/one_authorized_keys` file, validates sshd configuration, and reloads SSH. A managed `Match User fleet` drop-in makes this file authoritative instead of stale cloud-init or home-directory keys. Empty lists deny key login; password and keyboard-interactive login remain disabled. Other guest users are outside this managed allowlist. Existing per-VM keys are migrated to account keys once and cleared from VM records so revocation survives restart. This expands those legacy keys to fleet scope; review the account key list when upgrading.
+In direct and migration modes, Incus withdraws the public SSH proxy before a managed boot or allowlist update and publishes it after synchronization succeeds. Incus guest exec atomically replaces a root-owned `/etc/ssh/one_authorized_keys` file, validates sshd configuration, and reloads SSH. A managed `Match User fleet` drop-in makes this file authoritative instead of stale cloud-init or home-directory keys. Empty lists deny key login; password and keyboard-interactive login remain disabled. Other guest users are outside this managed allowlist. Existing per-VM keys are migrated to account keys once and cleared from VM records so revocation survives restart. This expands those legacy keys to fleet scope; review the account key list when upgrading.
 
-Machines can be created before any device is registered, but SSH is unavailable until access is configured. This implements automatic account-key management over direct SSH, not an SSH gateway or a browser terminal. Real-host guest-agent and sshd integration still require the acceptance checks; automated tests use simulated Incus plus isolated script tests.
+Machines can be created before any device is registered, but SSH is unavailable until access is configured. In [tunnel mode](SSH.md), the controller verifies the device signature, checks the guest identity against live inventory and passes a connected guest socket to the gateway over a restricted Unix socket. OpenSSH verifies the guest certificate and encrypts the session end to end.
 
 
 ## Single-owner device authentication
@@ -136,7 +142,7 @@ The approved CLI receives fleet management access. Approving a key also authoriz
 
 Polling exchanges an approved request for a credential in one SQLite transaction that consumes the request. Replays and expired requests fail. CLI profiles are written with an atomic replacement and mode 0600. Device credentials are bound to their approved key ID; removing a key removes its associated credentials and immediately rejects future API requests even while guest SSH key synchronization is still pending. Revoking an advanced automation token remains supported separately. Browser logout ends its browser/app sessions; it does not sign other approved devices out.
 
-This is a small first-party approval protocol, not a claim of general OAuth/OIDC provider compliance. Local tests cover the real CLI subprocess and browser approval together. The broader core parity backlog (browser terminal, seamless SSH hostname routing, file-transfer ergonomics) remains open; passing auth contracts does not assert complete exe.dev parity.
+This is a small first-party approval protocol, not a claim of general OAuth/OIDC provider compliance. Local tests cover the real CLI subprocess and browser approval together. Browser terminals remain a separate project.
 
 ### Guest forwarding
 

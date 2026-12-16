@@ -56,7 +56,7 @@ func TestBundledVMMContract(t *testing.T) {
 			if _, ok := driver.(provider.EgressInstaller); !ok {
 				t.Fatal("bundled runtime lost its enrollment capability")
 			}
-			machine := provider.Machine{ID: id("vm"), Name: "contract", Resources: Resources{CPU: 1, Memory: 1024, Disk: 10}, Network: provider.Network{IP: "10.231.0.2", SSHHost: c.PublicIP, SSHPort: 2201}}
+			machine := provider.Machine{ID: id("vm"), Name: "contract", Resources: Resources{CPU: 1, Memory: 1024, Disk: 10}, Network: provider.Network{Slot: 1, IP: "10.231.0.2", SSHHost: c.PublicIP, SSHPort: 2201}}
 			providertest.Lifecycle(t, driver, provider.Change{Machine: machine, OperationID: "op-create", CloudInit: "#cloud-config\n"}, Resources{CPU: 2, Memory: 2048, Disk: 11})
 			forward, err := os.ReadFile(filepath.Join(c.DataDir, "forwarding"))
 			if err != nil || string(forward) != "one:"+machine.ID+":empty" {
@@ -70,6 +70,19 @@ func TestBundledVMMContract(t *testing.T) {
 			if err != nil || len(keys) != 0 {
 				t.Fatal("empty key sync did not revoke access", err)
 			}
+			c.SSHMode = "tunnel"
+			driver, err = def.Open(c, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(c.DataDir, "network.json"), []byte(`"10.231.0.0/23"`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			machine.Network, err = driver.(provider.NetworkPlanner).PlanNetwork(t.Context(), nil)
+			if err != nil || machine.Slot != 1 || machine.SSHPort != 0 {
+				t.Fatal(machine.Network, err)
+			}
+			checkTunnelDriver(t, c.DataDir, driver, provider.Change{Machine: machine, OperationID: "op-tunnel", CloudInit: "#cloud-config\n"})
 		})
 	}
 }

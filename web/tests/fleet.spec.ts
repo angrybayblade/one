@@ -604,7 +604,7 @@ test("machine grants keep a compact row and a keyboard-accessible editor on phon
     }
     const fixtures: Record<string, unknown> = {
       "/session": { authenticated: true }, "/host": { credential_egress: true, provider_label: "Test runtime" },
-      "/vms": [vm], "/credentials": [credential], "/keys": [], "/tokens": [], "/operations": [],
+      "/ssh/sessions": { mode: "direct", sessions: [], events: [] }, "/vms": [vm], "/credentials": [credential], "/keys": [], "/tokens": [], "/operations": [],
     };
     await route.fulfill({ json: fixtures[path] });
   });
@@ -996,4 +996,45 @@ test("deployment examples link to the DNS, runtime and network instructions they
   await expect(page).toHaveURL(/\/docs\/networking\/https\/$/);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Trace a private HTTPS app" })).toBeVisible();
+});
+
+test("hostname SSH stays compact and owners can disconnect a session", async ({ page }) => {
+  const vm = {
+    id: "test-vm", name: "playground", state: "running", private_ip: "10.0.0.2",
+    resources: { cpu: 1, memory_mib: 1024, disk_gib: 10 }, http_port: 8000,
+    visibility: "private", url: "https://playground.example.org", created_at: "2026-01-01T00:00:00Z",
+    ssh_destination: "playground.example.org", ssh_command: "ssh playground.example.org", ssh_ready: true,
+  };
+  const started = new Date(Date.now() - 60000).toISOString();
+  let active = true;
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.slice("/api/v1".length);
+    if (path === "/ssh/sessions/test" && route.request().method() === "DELETE") active = false;
+    const fixtures: Record<string, unknown> = {
+      "/session": { authenticated: true }, "/host": { provider_label: "Firecracker", domain: "example.org" },
+      "/vms": [vm], "/operations": [], "/credentials": [],
+      "/keys": [{ id: "key", name: "My laptop", fingerprint: "SHA256:" + "a".repeat(43) }],
+      "/tokens": [{ id: "cli", name: "CLI laptop", key_id: "key", expires: started }],
+      "/ssh/sessions": {
+        mode: "tunnel", available: true, authority: "SHA256:" + "b".repeat(43), last: {cli: started},
+        sessions: active ? [{ machine: vm.name, device: "key", credential: "cli", id: "test", started }] : [],
+        events: [{machine: vm.name, event: "connected", device: "cli", time: started}],
+      },
+    };
+    await route.fulfill({ json: fixtures[path] || {} });
+  });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({width, height: 900});
+    for (const [path, label] of [
+      ["machines/playground", vm.ssh_command], ["settings", "Fleet host authority"],
+      ["activity", "playground · connected"], ["network", "Disconnect"],
+    ]) {
+      await page.goto("/" + path + "/");
+      await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.screenshot({path: resolve("../dist/ssh-" + path.split("/")[0] + "-" + width + ".png")});
+    }
+  }
+  await page.getByRole("button", {name: "Disconnect"}).click();
+  await expect(page.getByText(/0 active/)).toBeVisible();
 });

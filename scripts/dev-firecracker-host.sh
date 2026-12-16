@@ -31,7 +31,7 @@ if ! cmp -s dist/one-dev-linux "$binary"; then
     install -m 0755 dist/one-dev-linux "$binary.next"
     mv "$binary.next" "$binary"
 fi
-python3 - "$port" <<'PY'
+mode=$(python3 - "$port" <<'PY'
 import json, pathlib, subprocess, sys
 route = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "get", "1.1.1.1"]))[0]
 if route["dev"] != "labwan":
@@ -40,10 +40,20 @@ config = dict(provider="firecracker", domain="localhost", public_ip=route["prefs
               listen="127.0.0.1:" + sys.argv[1], data_dir="/var/lib/one-dev/fleet",
               reserve=dict(cpu=1, memory_mib=1024, disk_gib=4))
 path = pathlib.Path("/etc/one/config.json")
+if path.exists():
+    previous = json.loads(path.read_text())
+    config["ssh_mode"] = previous.get("ssh_mode", "direct")
+    if config["ssh_mode"] not in ("direct", "migration", "tunnel"):
+        sys.exit("Invalid SSH mode in development host config")
+    if "ssh_limits" in previous:
+        config["ssh_limits"] = previous["ssh_limits"]
+print(config.get("ssh_mode", "direct"))
 temp = path.with_suffix(".next")
 temp.write_text(json.dumps(config))
 temp.replace(path)
 PY
+)
+sh installer/ssh-gateway.sh "$mode" one-dev.service
 "$driver" firewall firecracker
 sh installer/setup-firewall.sh
 login_flag=
@@ -70,3 +80,7 @@ systemctl daemon-reload
 systemctl enable one-firewall.service one-dev.service
 systemctl restart one-firewall.service
 systemctl restart one-dev.service
+if [ "$mode" != direct ]; then
+    systemctl enable one-ssh-gateway.service
+    systemctl restart one-ssh-gateway.service
+fi

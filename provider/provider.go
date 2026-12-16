@@ -29,6 +29,7 @@ type Capacity struct {
 // Network contains the guest IPv4 reachable by One's gateway and the SSH
 // endpoint reachable by the workstation. All guests use the fleet SSH user.
 type Network struct {
+	Slot    int    `json:"slot,omitempty"` // one-based private allocation, independent of publication
 	IP      string `json:"ip"`
 	SSHHost string `json:"ssh_host"`
 	SSHPort int    `json:"ssh_port"`
@@ -125,3 +126,20 @@ type EgressHost struct {
 type EgressInstaller interface {
 	SyncEgress(context.Context, Machine, GuestEgress) error
 }
+
+// HostEnrollment uses the provider's trusted provisioning channel, never TOFU.
+// Both operations must check the immutable identity of the guest.
+type HostEnrollment interface {
+	HostKey(context.Context, Machine) (string, error)
+	InstallCertificate(context.Context, Machine, string) error
+}
+
+const InstallHostCertificate = `set -eu
+cd /etc/ssh
+umask 022
+cat > one-host-cert.pub.new
+mv one-host-cert.pub.new one-host-cert.pub
+printf 'HostCertificate /etc/ssh/one-host-cert.pub\n' > sshd_config.d/00-one-host.conf
+/usr/sbin/sshd -t
+/usr/sbin/sshd -T | grep -Fxq 'hostcertificate /etc/ssh/one-host-cert.pub'
+systemctl reload ssh`

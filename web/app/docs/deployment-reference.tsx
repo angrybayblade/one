@@ -130,7 +130,7 @@ const networking: Guide = {
         <ul>
           <li><strong>Host SSH</strong> (usually 22) from your administrator IPs. One uses the same login for installation.</li>
           <li><strong>80 and 443</strong> from the internet. Browsers and public certificate authorities must reach Caddy, the web server on the host. One still checks owner access for private apps.</li>
-          <li><strong>2201–2299</strong> from clients that need guest SSH. One assigns each VM a port from this range. The dashboard and guest web apps share HTTPS port 443.</li>
+          <li><strong>2201–2299</strong> only for legacy direct SSH or a migration. New built-in installations use HTTPS port 443 for SSH, the dashboard and apps.</li>
         </ul>
         <p>If outbound traffic is filtered, allow DNS to the host’s resolvers and access to the package repositories, image downloads, Cloudflare API and certificate authority. A stateless provider firewall also needs return traffic rules. Keep controller ports 7080 and 7081 internal.</p>
         <Commands where="Linux host · before first install">{'ip -o -4 addr show scope global\nss -ltn \'( sport = :80 or sport = :443 )\''}</Commands>

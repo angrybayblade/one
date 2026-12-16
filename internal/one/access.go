@@ -75,6 +75,9 @@ func (e *Engine) accessKeys() ([]string, string, error) {
 }
 func (e *Engine) accessStatus(v *VM) {
 	keys, revision, err := e.accessKeys()
+	defer func() {
+		v.SSHReady = v.State == "running" && v.Desired == "running" && v.AccessStatus == "ready" && (!e.Config.tunnels() || e.hostCurrent(*v, 0))
+	}()
 	switch {
 	case err != nil:
 		v.AccessStatus = "error"
@@ -105,11 +108,11 @@ func (e *Engine) syncAccess(ctx context.Context) {
 		e.mu.Lock()
 		keys, revision, err := e.accessKeys()
 		e.mu.Unlock()
-		if err != nil || (v.AccessRevision == revision && v.AccessError == "") {
+		if err != nil || (v.AccessRevision == revision && v.AccessError == "" && (!e.Config.tunnels() || e.hostCurrent(v, 6*time.Hour))) {
 			continue
 		}
 		job, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err = e.Backend.SyncKeys(job, v.machine(), keys)
+		err = e.syncSSH(job, v, keys, false)
 		cancel()
 		e.mu.Lock()
 		// The single worker owns VM mutations. A concurrent key change leaves a

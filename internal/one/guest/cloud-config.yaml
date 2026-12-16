@@ -7,7 +7,7 @@ users:
     sudo: 'ALL=(ALL) NOPASSWD:ALL'
 ssh_pwauth: false
 disable_root: true
-packages: [openssh-server, cloud-guest-utils, python3, curl]
+packages: [openssh-server, cloud-guest-utils, python3, curl, rsync]
 growpart:
   mode: auto
   devices: ['/']

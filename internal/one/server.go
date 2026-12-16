@@ -24,6 +24,7 @@ import (
 )
 
 type Server struct {
+	ssh            sshHub
 	Engine         *Engine
 	mux            *http.ServeMux
 	egressWake     chan struct{}
@@ -47,6 +48,7 @@ func NewServer(e *Engine) *Server {
 	}
 	m := http.NewServeMux()
 	s.mux = m
+	s.registerSSH(m)
 	m.HandleFunc("POST /api/v1/device/start", s.deviceStart)
 	m.HandleFunc("POST /api/v1/device/poll", s.devicePoll)
 	m.HandleFunc("POST /api/v1/device/request", s.deviceInfo)
@@ -205,6 +207,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// This applies only to an explicitly enabled loopback development frontend.
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws://"+r.Host+"; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
 	}
+	if c.localFirecracker() && c.tunnels() && r.URL.Path == connectPath {
+		// Only the loopback development listener substitutes for Caddy.
+		// Check browser headers before ReverseProxy strips hop-by-hop fields.
+		if r.Host != c.Listen || !nonBrowser(r) || r.Method != http.MethodGet {
+			fail(w, 403, errSSH)
+			return
+		}
+		devSSHProxy.ServeHTTP(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		origin := c.Dashboard()
 		if c.localGateway() {
@@ -222,7 +234,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		public := deviceTransport(r.URL.Path) || browserAuth || r.URL.Path == "/api/v1/session" || r.URL.Path == "/api/v1/authorize"
+		public := r.URL.Path == "/api/v1/ssh/challenge" || r.URL.Path == "/api/v1/ssh/tickets" || r.URL.Path == "/api/v1/ssh/authority" || deviceTransport(r.URL.Path) || browserAuth || r.URL.Path == "/api/v1/session" || r.URL.Path == "/api/v1/authorize"
 		if !public && !s.admin(r) {
 			fail(w, 401, errors.New("authentication required"))
 			return
@@ -538,7 +550,7 @@ func (s *Server) host(w http.ResponseWriter, r *http.Request) {
 	var dns any
 	s.Engine.Store.Get("settings", "dns_status", &dns)
 	definition := s.Engine.definition
-	respond(w, 200, map[string]any{"provider": s.Engine.Config.providerName(), "credential_egress": builtinEgress(s.Engine.Config.providerName()), "provider_label": definition.Label, "provider_docs": definition.DocsURL, "resize_mode": definition.Resize, "version": Version, "build_id": BuildID, "dns": dns, "domain": s.Engine.Config.Domain, "public_ip": s.Engine.Config.PublicIP, "demo": s.Engine.Config.Demo, "local_development": s.Engine.Config.localFirecracker(), "capacity": c, "error": health, "dashboard_url": s.Engine.Config.Dashboard()})
+	respond(w, 200, map[string]any{"ssh_mode": s.Engine.Config.mode(), "provider": s.Engine.Config.providerName(), "credential_egress": builtinEgress(s.Engine.Config.providerName()), "provider_label": definition.Label, "provider_docs": definition.DocsURL, "resize_mode": definition.Resize, "version": Version, "build_id": BuildID, "dns": dns, "domain": s.Engine.Config.Domain, "public_ip": s.Engine.Config.PublicIP, "demo": s.Engine.Config.Demo, "local_development": s.Engine.Config.localFirecracker(), "capacity": c, "error": health, "dashboard_url": s.Engine.Config.Dashboard()})
 }
 func (s *Server) vms(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Engine.VMs()
@@ -826,7 +838,9 @@ func (s *Server) bootstrap(keyID string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	token, _, err := s.issueForKey("token", "installation CLI", "", 365*24*time.Hour, keyID)
+	token, cred := newCredential("token", "installation CLI", "", 365*24*time.Hour, keyID)
+	cred.Device = keyID != ""
+	err = s.Engine.Store.Put("credential", cred.ID, cred)
 	return setup, token, err
 }
 func Serve(ctx context.Context, c Config) error {
@@ -893,6 +907,14 @@ func Serve(ctx context.Context, c Config) error {
 	workers.Add(1)
 	go func() { defer workers.Done(); engine.run(ctx) }()
 	defer func() { cancelServe(); workers.Wait() }()
+	if c.tunnels() {
+		l, err := listenSSH(controlSocket)
+		if err != nil {
+			return err
+		}
+		workers.Add(1)
+		go func() { defer workers.Done(); s.broker(ctx, l) }()
+	}
 	if builtinEgress(c.providerName()) {
 		workers.Add(1)
 		go func() { defer workers.Done(); runEgress(ctx, engine, s.egressWake) }()

@@ -15,6 +15,10 @@ import (
 const ProtocolVersion = 1
 
 type Request struct {
+	Private     bool   `json:"private,omitempty"`
+	Script      string `json:"script,omitempty"`
+	Certificate string `json:"certificate,omitempty"`
+
 	Version  int          `json:"version"`
 	Method   string       `json:"method"`
 	Provider string       `json:"provider"`
@@ -66,6 +70,7 @@ func (b *limitedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 func (d executable) call(ctx context.Context, r Request, result any) error {
+	r.Private = d.base.Private
 	r.Version, r.Provider, r.PublicIP, r.DataDir = d.base.Version, d.base.Provider, d.base.PublicIP, d.base.DataDir
 	input, err := json.Marshal(r)
 	if err != nil {
@@ -127,4 +132,31 @@ func (d planningExecutable) PlanNetwork(ctx context.Context, reserved []Network)
 
 func (d managedTAPExecutable) SyncEgress(ctx context.Context, m Machine, manifest GuestEgress) error {
 	return d.call(ctx, Request{Method: "sync_egress", Machine: &m, Egress: &manifest}, &struct{}{})
+}
+
+func NewTAPDriver(path, name, publicIP, dataDir string, private bool) Driver {
+	d := NewManagedTAPExecutable(path, name, publicIP, dataDir).(managedTAPExecutable)
+	d.base.Private = private
+	return d
+}
+func (d managedTAPExecutable) HostKey(ctx context.Context, m Machine) (string, error) {
+	var key string
+	err := d.call(ctx, Request{Method: "host_key", Machine: &m}, &key)
+	return key, err
+}
+func (d managedTAPExecutable) InstallCertificate(ctx context.Context, m Machine, cert string) error {
+	return d.call(ctx, Request{Method: "host_certificate", Machine: &m, Certificate: cert, Script: InstallHostCertificate}, &struct{}{})
+}
+
+func (d managedTAPExecutable) CheckEnrollment(ctx context.Context) error {
+	var caps struct {
+		Enrollment bool `json:"host_enrollment"`
+	}
+	if err := d.call(ctx, Request{Method: "capabilities"}, &caps); err != nil {
+		return err
+	}
+	if !caps.Enrollment {
+		return errors.New("upgrade the guest driver to support SSH enrollment")
+	}
+	return nil
 }

@@ -21,12 +21,13 @@ import (
 )
 
 type Profile struct {
-	Identity string `json:"ssh_identity,omitempty"`
-	Endpoint string `json:"endpoint"`
-	Token    string `json:"token"`
-	Host     string `json:"host,omitempty"`
-	Domain   string `json:"domain,omitempty"`
-	DNS      string `json:"dns,omitempty"`
+	Authority string `json:"ssh_authority,omitempty"`
+	Identity  string `json:"ssh_identity,omitempty"`
+	Endpoint  string `json:"endpoint"`
+	Token     string `json:"token"`
+	Host      string `json:"host,omitempty"`
+	Domain    string `json:"domain,omitempty"`
+	DNS       string `json:"dns,omitempty"`
 }
 type APIClient struct {
 	Profile Profile
@@ -155,7 +156,7 @@ func RunCLI(ctx context.Context, args []string, out, errOut io.Writer) error {
 
 one up NAME [--host user@IP --domain example.com --dns NAME --provider NAME]
             [--cpu 1 --memory 1GiB --disk 10GiB --key ~/.ssh/id_ed25519.pub]
-            [--yes | --skip-ssh-key]
+            [--yes | --skip-ssh-key] [--ssh-mode tunnel|direct|migration]
 one serve [--provider NAME | --demo] [--listen 127.0.0.1:7080 --data .one --assets web/out]
           [--dev-ui http://127.0.0.1:3001 [--dev-login]]
 one login --endpoint https://one.example.com [--key PATH] [--no-browser]
@@ -176,6 +177,8 @@ one egress grant NAME --credential CREDENTIAL
 one egress grant NAME --host HOST --secret-env VAR [--guest-env VAR] [--header Authorization]
 one egress revoke NAME --host HOST | one egress list|sync NAME
 one share NAME --port 8000 --visibility private|public|disabled
+one ssh-config install|status|remove
+one ssh-ca rotate --config /etc/one/config.json
 one ssh NAME [-- SSH options or remote command]
 one open NAME [--print]
 one claim --config /etc/one/config.json
@@ -193,6 +196,20 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		}
 		_, err := fmt.Fprintln(out, "one", Version)
 		return err
+	case "ssh-ca":
+		if len(args) != 4 || args[1] != "rotate" || args[2] != "--config" {
+			return errors.New("usage: one ssh-ca rotate --config /etc/one/config.json")
+		}
+		return rotateSSHAuthority(ctx, args[3], out)
+	case "ssh-proxy":
+		if len(args) != 2 {
+			return errSSH
+		}
+		return sshProxy(ctx, args[1], out)
+	case "ssh-config":
+		return sshConfigCLI(ctx, args[1:], out)
+	case "ssh-gateway":
+		return runGateway(ctx)
 	case "credentials":
 		return credentialsCLI(ctx, args[1:], out, errOut)
 	case "egress":
@@ -254,6 +271,9 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 			return e
 		}
 		defer engine.Store.Close()
+		if err := engine.prepareTransport(ctx); err != nil {
+			return err
+		}
 		s := NewServer(engine)
 		var keyID string
 		if keyFile != "" {
@@ -271,7 +291,11 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		if e != nil {
 			return e
 		}
-		return json.NewEncoder(out).Encode(map[string]string{"claim_url": claimURL(c.browserDashboard(), setup), "setup_token": setup, "token": token, "endpoint": c.Dashboard()})
+		authority := ""
+		if engine.authority != nil && keyID != "" {
+			authority = engine.authority.Public
+		}
+		return json.NewEncoder(out).Encode(map[string]string{"authority": authority, "claim_url": claimURL(c.browserDashboard(), setup), "setup_token": setup, "token": token, "endpoint": c.Dashboard()})
 	case "login":
 		f := flag.NewFlagSet("login", flag.ContinueOnError)
 		endpoint := f.String("endpoint", "", "dashboard HTTPS URL")
@@ -312,6 +336,9 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 				}
 			}
 		}
+		if e = enrollSSH(p, errOut); e != nil {
+			return e
+		}
 		if e = saveProfile(p); e != nil {
 			return e
 		}
@@ -339,6 +366,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	memory := f.String("memory", "1GiB", "memory")
 	disk := f.String("disk", "10GiB", "disk")
 	keyPath := f.String("key", "", "SSH public key path")
+	sshMode := f.String("ssh-mode", "", "SSH transport for host installation")
 	providerName := f.String("provider", "", "VM provider for host installation")
 	host := f.String("host", "", "existing SSH destination")
 	domain := f.String("domain", "", "DNS suffix")
@@ -383,6 +411,9 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	}
 	explicit := map[string]bool{}
 	f.Visit(func(v *flag.Flag) { explicit[v.Name] = true })
+	if explicit["ssh-mode"] && (cmd != "up" || *host == "") {
+		return errors.New("--ssh-mode requires one up with --host")
+	}
 	if explicit["provider"] && (cmd != "up" || *host == "") {
 		return errors.New("--provider selects the runtime at host installation; use one up NAME --host ... --domain ...")
 	}
@@ -414,7 +445,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 			return errors.New("first up requires --domain")
 		}
 		var e error
-		p, e = Install(ctx, InstallOptions{Provider: *providerName, DNSProvider: *dns, SkipKey: *skipKey, KeyPath: *keyPath, Yes: *yes, Host: *host, Domain: *domain, PublicIP: *publicIP, Bundle: *bundle}, errOut)
+		p, e = Install(ctx, InstallOptions{SSHMode: *sshMode, Provider: *providerName, DNSProvider: *dns, SkipKey: *skipKey, KeyPath: *keyPath, Yes: *yes, Host: *host, Domain: *domain, PublicIP: *publicIP, Bundle: *bundle}, errOut)
 		if e != nil {
 			return e
 		}
@@ -462,7 +493,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 			return printValue(v)
 		}
 		if v.State != "running" {
-			return errors.New("VM is not running")
+			return fmt.Errorf("VM is not running; run one start %s", name)
 		}
 		if cmd == "open" {
 			if v.Visibility == "disabled" {
@@ -488,6 +519,9 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		}
 		if host.Demo {
 			return errors.New("the demo simulates guest SSH; connect your CLI to an installed host to open a shell")
+		}
+		if v.SSHMode == "tunnel" || v.SSHMode == "migration" {
+			return runFleetSSH(ctx, p, v, sshArgs, out, errOut)
 		}
 		if v.SSHHost == "" {
 			v.SSHHost = host.PublicIP // older controllers used a shared SSH host
@@ -695,6 +729,9 @@ func (a APIClient) reportConnections(ctx context.Context, out io.Writer, v VM, p
 			case "error":
 				fmt.Fprintln(out, "SSH access needs attention. Check Settings in the dashboard.")
 			default:
+				if v.SSHDestination != "" {
+					fmt.Fprintln(out, v.SSHCommand)
+				}
 				fmt.Fprintf(out, "one ssh %s\n", v.Name)
 			}
 		}

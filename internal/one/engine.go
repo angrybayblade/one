@@ -12,6 +12,7 @@ import (
 )
 
 type Engine struct {
+	authority  *hostAuthority
 	apps       appRequests
 	Config     Config
 	Store      *Store
@@ -116,7 +117,7 @@ func (e *Engine) Submit(ctx context.Context, action, name string, input VM) (Ope
 			if err != nil {
 				return op, err
 			}
-			if err := network.Validate(); err != nil {
+			if err := e.Config.validateNetwork(network); err != nil {
 				return op, err
 			}
 			v.setNetwork(network)
@@ -294,7 +295,7 @@ func (e *Engine) drain(ctx context.Context) {
 			keys, revision, keyErr := e.accessKeys()
 			e.mu.Unlock()
 			if keyErr == nil {
-				keyErr = e.Backend.SyncKeys(job, v.machine(), keys)
+				keyErr = e.syncSSH(job, v, keys, true)
 			}
 			if keyErr == nil {
 				v.AccessRevision, v.AccessError = revision, ""
@@ -348,7 +349,7 @@ func (e *Engine) apply(ctx context.Context, op Operation, v *VM) error {
 	}
 	network, err := e.Backend.Apply(ctx, change)
 	if err == nil && change.Action != provider.Delete {
-		if err := network.Validate(); err != nil {
+		if err := e.Config.validateNetwork(network); err != nil {
 			return err
 		}
 		v.setNetwork(network)
@@ -382,7 +383,7 @@ func (e *Engine) reconcile(ctx context.Context) {
 			e.health = err.Error()
 			return
 		}
-		if err := actual.Network.Validate(); err != nil {
+		if err := e.Config.validateNetwork(actual.Network); err != nil {
 			e.health = err.Error()
 			return
 		}

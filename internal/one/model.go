@@ -26,6 +26,11 @@ var BuildID = "development"
 
 type Resources = provider.Resources
 type VM struct {
+	SSHMode        string `json:"ssh_mode"`
+	SSHDestination string `json:"ssh_destination,omitempty"`
+	SSHReady       bool   `json:"ssh_ready"`
+	Slot           int    `json:"slot,omitempty"`
+
 	AccessRevision string    `json:"access_revision,omitempty"`
 	AccessStatus   string    `json:"access_status,omitempty"`
 	AccessError    string    `json:"access_error,omitempty"`
@@ -61,6 +66,9 @@ type Capacity struct {
 	FreeDisk  int64     `json:"free_disk_gib"`
 }
 type Config struct {
+	SSHMode   string    `json:"ssh_mode,omitempty"`
+	SSHLimits SSHLimits `json:"ssh_limits,omitzero"`
+
 	Provider    string    `json:"provider,omitempty"`
 	DevUI       string    `json:"-"` // Explicit loopback-only development frontend; never persisted.
 	DevLogin    bool      `json:"-"`
@@ -137,8 +145,12 @@ func id(prefix string) string { return prefix + "_" + randomToken()[:16] }
 func digest(s string) string  { v := sha256.Sum256([]byte(s)); return hex.EncodeToString(v[:]) }
 
 // Local Firecracker runs the real provider behind the loopback development gateway.
+// The installer also opens the local store before --dev-ui is available.
+func (c Config) localFirecrackerConfig() bool {
+	return c.Provider == "firecracker" && c.Domain == "localhost" && strings.HasPrefix(c.Listen, "127.0.0.1:")
+}
 func (c Config) localFirecracker() bool {
-	return c.Provider == "firecracker" && c.Domain == "localhost" && c.DevUI != ""
+	return c.localFirecrackerConfig() && c.DevUI != ""
 }
 func (c Config) localGateway() bool { return c.Demo || c.localFirecracker() }
 
@@ -154,7 +166,7 @@ func (c Config) Dashboard() string {
 func (c Config) browserDashboard() string {
 	// The host-side claim command reads the Firecracker development config
 	// without the frontend address supplied to the running service.
-	if c.Demo || (c.Provider == "firecracker" && c.Domain == "localhost" && strings.HasPrefix(c.Listen, "127.0.0.1:")) {
+	if c.Demo || c.localFirecrackerConfig() {
 		_, port, _ := net.SplitHostPort(c.Listen)
 		return "http://" + net.JoinHostPort("one.localhost", port)
 	}
@@ -169,11 +181,22 @@ func (c Config) appURL(name string) *url.URL {
 }
 
 func (c Config) endpoints(v *VM) {
+	v.SSHMode = c.mode()
 	v.URL = c.appURL(v.Name).String()
 	if v.SSHHost == "" && v.SSHPort > 0 {
 		v.SSHHost = c.PublicIP // legacy records shared the controller's address
 	}
 	v.SSHCommand = ""
+	if c.SSHMode == "tunnel" {
+		v.SSHHost = ""
+		v.SSHPort = 0
+	}
+	if c.tunnels() {
+		v.SSHDestination = v.Name + "." + c.Domain
+		v.SSHCommand = "ssh " + v.SSHDestination
+		return
+	}
+	v.SSHDestination = ""
 	if v.SSHPort > 0 && v.SSHHost != "" {
 		v.SSHCommand = fmt.Sprintf("ssh -p %d fleet@%s", v.SSHPort, v.SSHHost)
 	}
@@ -181,10 +204,11 @@ func (c Config) endpoints(v *VM) {
 
 func (v VM) machine() provider.Machine {
 	return provider.Machine{ID: v.ID, Name: v.Name, Resources: v.Resources,
-		Network: provider.Network{IP: v.IP, SSHHost: v.SSHHost, SSHPort: v.SSHPort}}
+		Network: provider.Network{Slot: v.Slot, IP: v.IP, SSHHost: v.SSHHost, SSHPort: v.SSHPort}}
 }
 
 func (v *VM) setNetwork(network provider.Network) {
+	v.Slot = network.Slot
 	v.IP, v.SSHHost, v.SSHPort = network.IP, network.SSHHost, network.SSHPort
 }
 

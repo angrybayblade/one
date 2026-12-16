@@ -56,7 +56,7 @@ make release
 ./dist/one up dev --host root@YOUR_SERVER_IP --domain vm.example.com
 ```
 
-With that suffix, the dashboard is at `https://one.vm.example.com` and the first app is at `https://dev.vm.example.com`. One creates the dashboard and wildcard DNS records, configures TLS, and saves a workstation profile. Approve your SSH public key once to use it across the fleet.
+With that suffix, the dashboard is at `https://one.vm.example.com` and the first app is at `https://dev.vm.example.com`. One creates the dashboard and wildcard DNS records, configures TLS, and saves a workstation profile. Approve your SSH public key and accept the SSH configuration prompt to run `ssh dev.vm.example.com`. See [hostname SSH, migration and recovery](docs/SSH.md).
 
 ## Work with machines
 

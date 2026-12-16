@@ -20,7 +20,10 @@ import (
 	"metalfleet/provider"
 )
 
-type Incus struct{ PublicIP string }
+type Incus struct {
+	PublicIP string
+	Private  bool
+}
 
 func validImageFingerprint(pin string) bool {
 	if len(pin) != 64 || strings.ToLower(pin) != pin {
@@ -86,7 +89,12 @@ func incusBaseImage(ctx context.Context) (string, error) {
 }
 
 func command(ctx context.Context, input any, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "incus", append([]string{"--force-local", "--project", "default"}, args...)...)
+	flags := []string{"--force-local", "--project", "default"}
+	// Incus query accepts raw API paths and rejects the --project flag.
+	if args[0] == "query" {
+		flags = flags[:1]
+	}
+	cmd := exec.CommandContext(ctx, "incus", append(flags, args...)...)
 	if raw, ok := input.(io.Reader); ok {
 		cmd.Stdin = raw
 	} else if input != nil {
@@ -177,10 +185,21 @@ func (b *Incus) Inventory(ctx context.Context) ([]provider.Instance, error) {
 		if sshHost == "" {
 			sshHost = b.PublicIP
 		}
+		if !b.Private && port == 0 && x.Config["user.metalfleet.ssh-port"] == "0" {
+			// Only private-only records have an explicit zero. Reconstruct their
+			// publication on explicit rollback using the original bridge allocation.
+			if ip := net.ParseIP(x.Devices["eth0"]["ipv4.address"]).To4(); ip != nil && ip[3] >= 101 && ip[3] <= 199 {
+				port = 2100 + int(ip[3])
+			}
+		}
+		if b.Private {
+			sshHost = ""
+			port = 0
+		}
 		out = append(out, provider.Instance{Machine: provider.Machine{
 			ID: x.Config["user.one.id"], Name: x.Name, Resources: Resources{CPU: cpu, Memory: mem, Disk: disk},
 			Network: provider.Network{SSHHost: sshHost, SSHPort: port, IP: x.Devices["eth0"]["ipv4.address"]},
-		}, State: strings.ToLower(x.Status), AccessPending: strings.EqualFold(x.Status, "running") && x.Devices["fleet-ssh"] == nil})
+		}, State: strings.ToLower(x.Status), AccessPending: strings.EqualFold(x.Status, "running") && (b.Private != (x.Devices["fleet-ssh"] == nil))})
 	}
 	return out, nil
 }
@@ -253,7 +272,7 @@ func (b *Incus) apply(ctx context.Context, change provider.Change) error {
 			return fmt.Errorf("invalid guest IPv4")
 		}
 		mac := fmt.Sprintf("02:6d:%02x:%02x:%02x:%02x", addr[0], addr[1], addr[2], addr[3])
-		network := map[string]any{"version": 2, "ethernets": map[string]any{"eth0": map[string]any{"match": map[string]string{"macaddress": mac}, "set-name": "eth0", "dhcp4": false, "addresses": []string{v.IP + "/24"}, "routes": []any{map[string]any{"to": "default", "via": gateway}}, "nameservers": map[string]any{"addresses": []string{gateway}}}}}
+		network := map[string]any{"version": 2, "ethernets": map[string]any{"eth0": map[string]any{"match": map[string]string{"macaddress": mac}, "set-name": "eth0", "dhcp4": false, "addresses": []string{v.IP + "/24"}, "routes": []any{map[string]any{"to": "0.0.0.0/0", "via": gateway}}, "nameservers": map[string]any{"addresses": []string{gateway}}}}}
 		netJSON, _ := json.Marshal(network)
 		cfg := map[string]any{"config": map[string]string{"user.metalfleet.managed": "true", "user.one.id": v.ID, "user.metalfleet.ssh-port": strconv.Itoa(v.SSHPort), "user.metalfleet.ssh-ip": b.PublicIP, "limits.cpu": strconv.Itoa(v.Resources.CPU), "limits.memory": fmt.Sprintf("%dMiB", v.Resources.Memory), "boot.autostart": "false", "cloud-init.user-data": change.CloudInit, "cloud-init.network-config": string(netJSON)}, "devices": map[string]any{"root": map[string]string{"type": "disk", "path": "/", "pool": "metal-fleet", "size": fmt.Sprintf("%dGiB", v.Resources.Disk)}, "eth0": map[string]string{"type": "nic", "name": "eth0", "network": "mfbr0", "hwaddr": mac, "ipv4.address": v.IP, "security.ipv4_filtering": "true", "security.mac_filtering": "true"}, "cloud-init": map[string]string{"type": "disk", "source": "cloud-init:config"}}}
 		image, err := incusBaseImage(ctx)
@@ -357,7 +376,25 @@ cat > "$keys"
 chmod 644 "$keys"
 mv -f "$keys" /etc/ssh/one_authorized_keys
 printf '%s\n' 'Match User fleet' '    AuthorizedKeysFile /etc/ssh/one_authorized_keys' '    PasswordAuthentication no' '    KbdInteractiveAuthentication no' 'Match all' > /etc/ssh/sshd_config.d/00-one-access.conf
+# Debian cloud-init may create a minimal sshd_config before openssh-server
+# installs its defaults. Restore PAM for locked, key-only accounts and load
+# only One's snippets when the image has no drop-in include.
+cfg=/etc/ssh/sshd_config
+if ! grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config[.]d/([*]|00-one-[*])[.]conf([[:space:]]|$)' "$cfg"; then
+    tmp=$(mktemp /etc/ssh/one-config.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    {
+        if ! grep -Eivq '^[[:space:]]*(#.*|PasswordAuthentication[[:space:]]+no[[:space:]]*)$' "$cfg"; then
+            printf 'UsePAM yes\nKbdInteractiveAuthentication no\nSubsystem sftp internal-sftp\n'
+        fi
+        printf 'Include /etc/ssh/sshd_config.d/00-one-*.conf\n'
+        cat "$cfg"
+    } > "$tmp"
+    /usr/sbin/sshd -t -f "$tmp"
+    mv "$tmp" "$cfg"
+fi
 /usr/sbin/sshd -t
+/usr/sbin/sshd -T -C user=fleet,host=localhost,addr=127.0.0.1 | grep -Fxq 'authorizedkeysfile /etc/ssh/one_authorized_keys'
 systemctl reload ssh
 `
 
@@ -404,6 +441,9 @@ func (b *Incus) SyncKeys(ctx context.Context, v provider.Machine, keys []string)
 	if err != nil {
 		return err
 	}
+	if b.Private {
+		return nil
+	}
 	_, err = command(ctx, nil, "config", "device", "add", v.Name, "fleet-ssh", "proxy", "nat=true",
 		fmt.Sprintf("listen=tcp:%s:%d", v.SSHHost, v.SSHPort), "connect=tcp:"+v.IP+":22")
 	return err
@@ -445,6 +485,15 @@ func (b *Incus) PlanNetwork(ctx context.Context, reserved []provider.Network) (p
 		}
 	}
 
+	if b.Private {
+		for i := 101; i <= 199; i++ {
+			ip := prefix + "." + strconv.Itoa(i)
+			if !slices.ContainsFunc(reserved, func(n provider.Network) bool { return n.IP == ip }) {
+				return provider.Network{IP: ip}, nil
+			}
+		}
+		return provider.Network{}, errors.New("no free guest IP")
+	}
 	return selectBridgeNetwork(b.PublicIP, prefix, reserved, func(port int) bool {
 		l, err := net.Listen("tcp4", net.JoinHostPort(b.PublicIP, strconv.Itoa(port)))
 		if err != nil {
@@ -478,4 +527,43 @@ func (b *Incus) SyncEgress(ctx context.Context, m provider.Machine, manifest pro
 	}
 	encoded := base64.StdEncoding.EncodeToString(installer.GuestEgress)
 	return runGuestHelper(ctx, m.Name, data, "-c", string(installer.GuestEgress), encoded)
+}
+
+func (b *Incus) checkMachine(ctx context.Context, m provider.Machine) error {
+	raw, err := command(ctx, nil, "config", "get", m.Name, "user.one.id")
+	if err != nil {
+		return err
+	}
+	if m.ID == "" || strings.TrimSpace(string(raw)) != m.ID {
+		return errors.New("guest identity changed")
+	}
+	return nil
+}
+func (b *Incus) HostKey(ctx context.Context, m provider.Machine) (string, error) {
+	if err := b.checkMachine(ctx, m); err != nil {
+		return "", err
+	}
+	// Only this operation consumes guest output. Limit it before parsing and
+	// never include arbitrary guest bytes in diagnostics.
+	cmd := exec.CommandContext(ctx, "incus", "--force-local", "--project", "default", "exec", m.Name, "--mode", "non-interactive", "--", "cat", "/etc/ssh/ssh_host_ed25519_key.pub")
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err = cmd.Start(); err != nil {
+		return "", err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(pipe, 4097))
+	pipe.Close()
+	if err = cmd.Wait(); err != nil || readErr != nil || len(raw) > 4096 {
+		return "", errors.New("cannot read provisioned guest host key")
+	}
+	return normalizeKey(string(raw))
+}
+func (b *Incus) InstallCertificate(ctx context.Context, m provider.Machine, cert string) error {
+	if err := b.checkMachine(ctx, m); err != nil {
+		return err
+	}
+	_, err := command(ctx, strings.NewReader(cert), "exec", m.Name, "--mode", "non-interactive", "--", "sh", "-c", provider.InstallHostCertificate)
+	return err
 }

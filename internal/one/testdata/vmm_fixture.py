@@ -28,7 +28,10 @@ def create(kind, machine, cloud_init):
     data = folder / "data"
     data.mkdir(parents=True)  # replay must never create another disk
     (data/"root.raw").touch()
+    if (vm.BASE/"host.pub").exists():
+        (folder/"known_hosts").write_text(machine["network"]["ip"]+" "+(vm.BASE/"host.pub").read_text())
     (folder/"observed").write_text("stopped")
+    machine["slot"] = machine["network"].get("slot", 1) - 1
     vm.save_json(folder/"record.json", machine)
     return machine
 
@@ -45,6 +48,9 @@ def shutdown(kind, folder, record):
 
 
 def ssh(folder, record, command, **kwargs):
+    if "one-host-cert.pub" in command:
+        (vm.BASE/"host-cert.pub").write_bytes(kwargs["input"])
+        return
     assert (vm.BASE/"forwarding").read_text() == "one:" + record["id"]
     assert "one_authorized_keys" in command
     (vm.BASE/"last-keys").write_bytes(kwargs["input"])

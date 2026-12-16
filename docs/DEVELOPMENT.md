@@ -49,6 +49,20 @@ one open playground
 
 One generates a dedicated development SSH key on this Mac and registers its public key with the local fleet. Guest apps use local HTTP at `http://<name>.localhost:7080`. The private-app login still applies. Public DNS and certificate issuance require testing on a deployed host.
 
+### Connect after a local SSH migration
+
+The launcher preserves the Firecracker host's SSH mode across restarts. In tunnel mode, keep `make dev` running. One sends SSH traffic through the existing Lima SSH forward on loopback to the isolated gateway. The guest has no published SSH port. Deployed fleets still use HTTPS and WSS.
+
+From the repository root, use the enrolled development profile. The first command below selects it for this shell. The OpenSSH command uses One's managed file directly.
+
+```sh
+export ONE_PROFILE="$PWD/.one/firecracker/profile.json"
+one ssh playground
+ssh -F ~/.ssh/one/localhost.conf playground.localhost
+```
+
+To use `ssh playground.localhost` without `-F`, run `one ssh-config install` with that profile. This adds an Include for One's local fleet to your SSH config. If the device needs enrollment, run `one login --endpoint http://127.0.0.1:7080 --key "$PWD/.one/firecracker/id_ed25519.pub"` and approve the request in the dashboard.
+
 After the first successful start, `make dev` resumes this provider. Ctrl+C closes the preview. `make dev-firecracker-stop` shuts down the Linux host and retains its disks under `${XDG_DATA_HOME:-$HOME/.local/share}/one/dev-lima`. Run `ONE_DEV_PROVIDER=demo make dev` for a simulated session.
 
 ## User-facing documentation

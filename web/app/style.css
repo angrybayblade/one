@@ -1748,3 +1748,31 @@ html:has(.one-app .topbar) {
   border-top: 1px solid var(--rule);
   padding-block: 10px;
 }
+
+.one-app .ssh-gateway {
+  margin-top: var(--one-gutter);
+}
+.one-app .ssh-gateway .access-button {
+  min-height: var(--one-control-height);
+}
+.one-app .ssh-history {
+  max-height: 240px;
+  overflow-y: auto;
+}
+.one-app .ssh-state {
+  margin-left: auto;
+  color: var(--face-muted);
+  letter-spacing: 0;
+}
+.one-app .ssh-state::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  margin-right: 6px;
+}
+.one-app .ssh-state[data-ready="true"]::before {
+  background: #429875;
+}

@@ -25,6 +25,7 @@ import (
 )
 
 type InstallOptions struct {
+	SSHMode                                                        string
 	Host, Domain, PublicIP, Bundle, Provider, DNSProvider, KeyPath string
 	Yes, SkipKey                                                   bool
 }
@@ -57,7 +58,7 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	if !sshTarget.MatchString(o.Host) || !ValidDomain(o.Domain) {
 		return p, errors.New("invalid SSH destination or domain")
 	}
-	c := Config{Provider: o.Provider, DNSProvider: o.DNSProvider, Domain: o.Domain, Listen: "127.0.0.1:7080", DataDir: "/var/lib/one", Assets: "/opt/one/current/web", Reserve: Resources{CPU: 1, Memory: 2048, Disk: 10}}
+	c := Config{SSHMode: o.SSHMode, Provider: o.Provider, DNSProvider: o.DNSProvider, Domain: o.Domain, Listen: "127.0.0.1:7080", DataDir: "/var/lib/one", Assets: "/opt/one/current/web", Reserve: Resources{CPU: 1, Memory: 2048, Disk: 10}}
 	def, err := c.selectProvider()
 	if err != nil {
 		return p, err
@@ -144,11 +145,40 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 		return p, errors.New("public IPv4 is not assigned to the target host")
 	}
 	c.PublicIP = publicIP
+	if c.SSHMode == "" {
+		c.SSHMode = "auto"
+	} else if c.mode() != "direct" && !c.tunnels() {
+		return p, errors.New("invalid --ssh-mode")
+	}
+	if c.tunnels() && !supportsSSHTunnel(c.Provider) {
+		return p, errors.New("provider lacks trusted SSH enrollment")
+	}
+	var cutover []VM
+	if c.SSHMode == "tunnel" {
+		previous, _ := readProfile()
+		if previous.Endpoint == c.Dashboard() {
+			var state struct {
+				Mode string `json:"ssh_mode"`
+			}
+			client := APIClient{Profile: previous}
+			if client.Call(ctx, "GET", "/host", nil, &state) == nil && state.Mode == "migration" {
+				if err := client.Call(ctx, "GET", "/vms", nil, &cutover); err != nil {
+					return p, err
+				}
+				if err := verifyCutover(ctx, previous, cutover, log); err != nil {
+					return p, err
+				}
+			}
+		}
+	}
 	config, e := json.Marshal(c)
 	if e != nil {
 		return p, e
 	}
-	files := map[string][]byte{"prepare.sh": def.Prepare, "provider-firewall.sh": def.Firewall, "install.sh": installer.Install, "setup-firewall.sh": installer.SetupFirewall, "config.json": config, "dns/" + credentialName: credential}
+	files := map[string][]byte{"prepare.sh": def.Prepare, "provider-firewall.sh": def.Firewall, "install.sh": installer.Install, "ssh-gateway.sh": installer.SSHGateway, "setup-firewall.sh": installer.SetupFirewall, "config.json": config, "dns/" + credentialName: credential}
+	if cutover != nil {
+		files["verified-ssh.json"], _ = json.Marshal(cutover)
+	}
 	if c.Provider == "incus" {
 		if pin := os.Getenv("ONE_INCUS_IMAGE_FINGERPRINT"); pin != "" {
 			if !validImageFingerprint(pin) {
@@ -238,15 +268,29 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 		return p, e
 	}
 	var result struct {
-		ClaimURL string `json:"claim_url"`
-		Setup    string `json:"setup_token"`
-		Token    string `json:"token"`
-		Endpoint string `json:"endpoint"`
+		Authority string `json:"authority"`
+		ClaimURL  string `json:"claim_url"`
+		Setup     string `json:"setup_token"`
+		Token     string `json:"token"`
+		Endpoint  string `json:"endpoint"`
 	}
 	if e = json.Unmarshal(raw, &result); e != nil {
 		return p, errors.New("invalid installer bootstrap response")
 	}
-	p = Profile{Identity: p.Identity, Endpoint: result.Endpoint, Token: result.Token, Host: o.Host, Domain: o.Domain, DNS: c.DNSProvider}
+	if result.Endpoint != c.Dashboard() || result.Token == "" {
+		return p, errors.New("unexpected installer endpoint or missing credential")
+	}
+	p = Profile{Authority: result.Authority, Identity: p.Identity, Endpoint: result.Endpoint, Token: result.Token, Host: o.Host, Domain: o.Domain, DNS: c.DNSProvider}
+	// Refuse a changed CA before replacing a working workstation profile.
+	if p.Authority != "" {
+		f, err := profileFleet(p)
+		if err != nil {
+			return p, err
+		}
+		if err := f.pin(p.Authority, true); err != nil {
+			return p, err
+		}
+	}
 	if e = saveProfile(p); e != nil {
 		return p, e
 	}
@@ -272,7 +316,19 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 		case <-time.After(4 * time.Second):
 		}
 	}
-	return p, nil
+	if cutover != nil {
+		if _, err := remote(ctx, o.Host, "true", nil, log); err != nil {
+			return p, err
+		}
+		for _, v := range cutover {
+			conn, err := net.DialTimeout("tcp4", fmt.Sprintf("%s:%d", v.SSHHost, v.SSHPort), 2*time.Second)
+			if err == nil {
+				conn.Close()
+				return p, fmt.Errorf("previous endpoint for %s is still reachable; inspect forwarding", v.Name)
+			}
+		}
+	}
+	return p, enrollSSH(p, log)
 }
 func dnsSyncCLI(ctx context.Context, args []string) error {
 	var configPath, tokenPath string
@@ -329,7 +385,7 @@ func checkInstallCLI(args []string) error {
 	}
 	current, err := loadConfig(args[3])
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return resolveInstallMode(args[1], candidate, nil)
 	}
 	if err != nil {
 		return err
@@ -340,7 +396,7 @@ func checkInstallCLI(args []string) error {
 	if candidate.Domain != current.Domain || candidate.PublicIP != current.PublicIP {
 		return errors.New("existing installation uses a different domain or IP; configuration left unchanged")
 	}
-	return nil
+	return resolveInstallMode(args[1], candidate, &current)
 }
 func waitHTTPS(ctx context.Context, endpoint string) error {
 	job, cancel := context.WithTimeout(ctx, 5*time.Minute)

@@ -243,5 +243,9 @@ func (s *Server) devicePoll(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
-	respond(w, 200, map[string]any{"status": "approved", "token": raw})
+	authority := ""
+	if s.Engine.authority != nil && d.KeyID != "" {
+		authority = s.Engine.authority.Public
+	}
+	respond(w, 200, map[string]any{"status": "approved", "token": raw, "authority": authority})
 }

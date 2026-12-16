@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"time"
 
 	"metalfleet/internal/secretstore"
 
@@ -172,6 +173,13 @@ func (s *Store) Finish(v VM, op Operation, deleted bool) error {
 	}
 	defer tx.Rollback()
 	if deleted {
+		// Only retire the identity when deletion succeeds. Commit it with the
+		// VM removal so the name cannot be reused before the key is revoked.
+		until := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339Nano)
+		if _, err = tx.Exec(`UPDATE records SET data=json_set(data,'$.Retired',json('true'),'$.Expires',?)
+			WHERE kind='ssh-host' AND id=?`, until, v.ID); err != nil {
+			return err
+		}
 		if _, err = tx.Exec(`DELETE FROM records WHERE (kind='egress' AND json_extract(data,'$.machine_id')=?) OR (kind='egress-sync' AND id=?)`, v.ID, v.ID); err != nil {
 			return err
 		}

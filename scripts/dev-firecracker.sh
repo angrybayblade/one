@@ -47,7 +47,7 @@ case "$1" in
             fi
             remote 'sudo tee /var/lib/one-dev/stage/install-key.pub >/dev/null' < "$state/id_ed25519.pub"
         fi
-        COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist/one-dev-linux installer/linuxvm/driver.py installer/egress-guest.py installer/setup-firewall.sh scripts/dev-firecracker-host.sh |
+        COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist/one-dev-linux installer/linuxvm/driver.py installer/egress-guest.py installer/setup-firewall.sh installer/ssh-gateway.sh scripts/dev-firecracker-host.sh |
             remote 'sudo tar --touch -xf - -C /var/lib/one-dev/stage'
         # shellcheck disable=SC2029 # All three arguments are validated above.
         remote "sudo sh /var/lib/one-dev/stage/scripts/dev-firecracker-host.sh $2 $3 $4"
@@ -62,6 +62,13 @@ case "$1" in
         mkdir -p "$state"
         endpoint="http://127.0.0.1:$2"
         # A restart must not enroll a revoked key again.
+        # Keep an enrolled device and its CA pin across development restarts.
+        if [ -f "$state/profile.json" ] && node -e '
+            const p = JSON.parse(require("fs").readFileSync(process.argv[1]))
+            process.exit(p.ssh_authority && p.endpoint === process.argv[2] ? 0 : 1)
+        ' "$state/profile.json" "$endpoint"; then
+            exit 0
+        fi
         token=$(remote 'sudo cat /var/lib/one-dev/bootstrap.json' | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).token')
         if [ ! -f "$state/profile.json" ] && [ -f "$state/id_ed25519.pub" ]; then
             ONE_ENDPOINT="$endpoint" ONE_TOKEN="$token" ONE_PROFILE="$PWD/$state/profile.json" \

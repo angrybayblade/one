@@ -59,6 +59,10 @@ func prepareIdentity(path string, profile Profile) (localSSHIdentity, error) {
 	if err != nil {
 		return localSSHIdentity{}, err
 	}
+	identity, err = filepath.Abs(identity)
+	if err != nil {
+		return localSSHIdentity{}, err
+	}
 	result := localSSHIdentity{Public: key, Path: identity}
 	if key == "" {
 		pub, secret, err := ed25519.GenerateKey(rand.Reader)

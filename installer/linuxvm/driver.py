@@ -195,7 +195,7 @@ def firewall(kind):
         forwards.append(f'        tcp dport {FIRST_PORT+slot} dnat ip to {guest}:22')
     # Only ports belonging to a running VM enter the NAT chain.
     sources = ", ".join(pairs)
-    rules = "\n".join(forwards)
+    rules = "" if read_json(CONFIG).get("ssh_mode") == "tunnel" else "\n".join(forwards)
     Path("/etc/one/provider-input.nft").write_text(
         '        iifname "onetap*" ct direction reply ct state established accept\n'
         '        iifname "onetap*" iifname . ip saddr @vm_sources ct status dnat tcp dport 7443 accept\n'
@@ -236,7 +236,8 @@ def firewall(kind):
     if shutil.which("ufw") and b"Status: active" in run("ufw", "status"):
         run("ufw", "allow", "in", "on", "onetap+", "from", str(subnet), "to", "any", "port", "7443", "proto", "tcp")
         run("ufw", "route", "allow", "out", "on", wan, "from", str(subnet))
-        run("ufw", "route", "allow", "in", "on", wan, "to", str(subnet), "port", "22", "proto", "tcp")
+        if read_json(CONFIG).get("ssh_mode") != "tunnel":
+            run("ufw", "route", "allow", "in", "on", wan, "to", str(subnet), "port", "22", "proto", "tcp")
 
 
 @contextmanager
@@ -248,8 +249,11 @@ def forwarding_lock():
 
 
 def set_port(record, enabled):
+    if read_json(CONFIG).get("ssh_mode") == "tunnel":
+        return
+    port = record["network"]["ssh_port"] or FIRST_PORT + record["slot"]
     op = "add" if enabled else "destroy"
-    run("nft", op, "element", "inet", "one", "vm_ports", "{", str(record["network"]["ssh_port"]), "}")
+    run("nft", op, "element", "inet", "one", "vm_ports", "{", str(port), "}")
 
 
 def tap_alias(record):
@@ -277,21 +281,23 @@ def capacity():
             "free_disk_gib": stat.f_bavail * stat.f_frsize >> 30}
 
 
-def plan_network(public, reserved):
+def plan_network(public, reserved, private=False):
     subnet = ipaddress.ip_network(read_json(BASE / "network.json"))
     for slot in range(SLOTS):
         _, ip = addressing(slot, subnet)
         port = FIRST_PORT + slot
-        if any(n["ip"] == ip or n["ssh_port"] == port for n in reserved):
+        if any(n["ip"] == ip or (not private and n["ssh_port"] == port) for n in reserved):
             continue
         if Path("/sys/class/net/onetap%d" % slot).exists():
             continue
+        if private:
+            return {"ip": ip, "slot": slot + 1, "ssh_host": "", "ssh_port": 0}
         with socket.socket() as sock:
             try:
                 sock.bind((public, port))
             except OSError:
                 continue
-        return {"ip": ip, "ssh_host": public, "ssh_port": port}
+        return {"ip": ip, "slot": slot + 1, "ssh_host": public, "ssh_port": port}
     raise ValueError("no available VM network slots")
 
 
@@ -326,6 +332,7 @@ def inventory(kind):
         record = read_json(entry / "record.json")
         if record["name"] != entry.name or not (entry / "data/root.raw").is_file():
             raise ValueError("incomplete VM record for " + entry.name)
+        record["network"]["slot"] = record["slot"] + 1
         observed = state(kind, entry.name)
         ready = ("one:" + record["id"] + ":ssh", "one:" + record["id"] + ":empty")
         found.append({k: record[k] for k in ("id", "name", "resources", "network")} |
@@ -356,7 +363,7 @@ def guest_seed(directory, machine, cloud_init, gateway, mac):
     bootstrap = yaml.safe_load(cloud_init)
     # These packages ship in both pinned Noble images. Avoid a full apt index
     # refresh on first boot, while honoring any additional requested packages.
-    installed = ("openssh-server", "cloud-guest-utils", "python3", "curl")
+    installed = ("openssh-server", "cloud-guest-utils", "python3", "curl", "rsync")
     packages = [p for p in bootstrap.pop("packages", []) if p not in installed]
     if packages:
         bootstrap["packages"] = packages
@@ -386,9 +393,14 @@ def guest_seed(directory, machine, cloud_init, gateway, mac):
 
 def create_disk(kind, machine, cloud_init):
     directory = machine_dir(kind, machine["name"])
-    slot = machine["network"]["ssh_port"] - FIRST_PORT
-    gateway, ip = addressing(slot, ipaddress.ip_network(read_json(BASE / "network.json")))
-    if machine["network"]["ip"] != ip:
+    subnet = ipaddress.ip_network(read_json(BASE / "network.json"))
+    net = machine["network"]
+    if "slot" not in net:
+        # A pre-upgrade create may have been queued before its disk existed.
+        net["slot"] = (int(ipaddress.IPv4Address(net["ip"])) - int(subnet.network_address)) // 4 + 1
+    slot = net["slot"] - 1
+    gateway, ip = addressing(slot, subnet)
+    if machine["network"]["ip"] != ip or machine["network"]["ssh_port"] not in (0, FIRST_PORT + slot):
         raise ValueError("invalid VM network reservation")
     pw = account_for(slot)
     mac = "02:01:00:00:00:%02x" % slot
@@ -627,7 +639,7 @@ def apply(kind, request):
         return {}
     else:
         raise ValueError("unsupported action: " + action)
-    return record["network"]
+    return dict(record["network"], slot=record["slot"] + 1)
 
 
 def ssh_forwarding(record, status):
@@ -653,7 +665,7 @@ def sync_keys(kind, machine, keys):
     cmd = """sudo -n sh -ec 'umask 077; f=$(mktemp /etc/ssh/one-keys.XXXXXX); trap "rm -f -- \\"$f\\"" EXIT; cat > "$f"; chmod 644 "$f"; mv -f "$f" /etc/ssh/one_authorized_keys'"""
     ssh_forwarding(record, "")
     ssh(directory, record, cmd, input="".join(k+"\n" for k in keys).encode(), timeout=20)
-    ssh_forwarding(record, ":ssh" if keys else ":empty")
+    ssh_forwarding(record, ":ssh" if keys and machine["network"]["ssh_port"] else ":empty")
     return {}
 
 
@@ -675,15 +687,44 @@ def dispatch(req):
     kind, method = req["provider"], req["method"]
     if method == "capacity":
         return capacity()
+    private = req.get("private", False)
+
+    def network(net):
+        if net and private:
+            return dict(net, ssh_host="", ssh_port=0)
+        if net and not net["ssh_port"]:
+            # Explicit rollback after creating a private-only machine.
+            return dict(net, ssh_host=req["public_ip"], ssh_port=FIRST_PORT + net["slot"] - 1)
+        return net
+
+    if method == "capabilities":
+        return {"host_enrollment": True}
     if method == "inventory":
-        return inventory(kind)
+        items = inventory(kind)
+        for item in items:
+            item["network"] = network(item["network"])
+        return items
     if method == "plan_network":
-        return plan_network(req["public_ip"], req.get("reserved", []))
+        return plan_network(req["public_ip"], req.get("reserved", []), private)
     # A cancelled controller may retry before the old helper has exited.
     with (BASE / kind / "mutation.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if method == "apply":
-            return apply(kind, req["change"])
+            return network(apply(kind, req["change"]))
+        if method in ("host_key", "host_certificate"):
+            machine = req["machine"]
+            directory = machine_dir(kind, machine["name"])
+            record = read_json(directory / "record.json")
+            if record["id"] != machine["id"] or record["network"]["ip"] != machine["network"]["ip"]:
+                raise ValueError("guest identity changed")
+            if method == "host_key":
+                address, key = (directory / "known_hosts").read_text().split(" ", 1)
+                if address != record["network"]["ip"]:
+                    raise ValueError("invalid provisioned host key")
+                return key
+            ssh(directory, record, "sudo -n sh -c " + shlex.quote(req["script"]),
+                input=req["certificate"].encode(), timeout=20)
+            return {}
         if method == "sync_egress":
             return sync_egress(kind, req["machine"], req["egress"])
         if method == "sync_keys":

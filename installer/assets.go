@@ -8,6 +8,9 @@ var Prepare []byte
 //go:embed install.sh
 var Install []byte
 
+//go:embed ssh-gateway.sh
+var SSHGateway []byte
+
 //go:embed setup-firewall.sh
 var SetupFirewall []byte
 
