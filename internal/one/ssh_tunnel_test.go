@@ -346,6 +346,91 @@ func TestSSHConcurrentFirstPin(t *testing.T) {
 	}
 }
 
+func TestSSHEnrollmentConsent(t *testing.T) {
+	_, _, p := tunnelFixture(t)
+	f, err := profileFleet(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const existing = "Host personal\n  User owner\n"
+	if err := atomicSSH(f.config, []byte(existing)); err != nil {
+		t.Fatal(err)
+	}
+	offer := func(profile Profile, input io.Reader, want string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := enrollSSH(profile, input, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), want) || strings.Contains(out.String(), profile.Token) {
+			t.Fatalf("unexpected enrollment output, expected %q", want)
+		}
+		if input == nil && strings.Contains(out.String(), "[y/N]") {
+			t.Fatal("prompted without an interactive terminal")
+		}
+	}
+	checkConfig := func(want string) {
+		t.Helper()
+		if got, err := os.ReadFile(f.config); err != nil || string(got) != want {
+			t.Fatalf("unexpected config %q: %v", got, err)
+		}
+	}
+	for _, input := range []io.Reader{nil, strings.NewReader("\n"), strings.NewReader("no\n"), strings.NewReader("yes"), strings.NewReader("maybe\n")} {
+		offer(p, input, "one ssh-config install")
+		checkConfig(existing)
+		if _, err := os.Stat(f.base + ".json"); !os.IsNotExist(err) {
+			t.Fatal("saved a proxy credential without consent")
+		}
+	}
+	if err := f.pin(p.Authority, false); err != nil {
+		t.Fatal("declining the Include must preserve the CLI trust pin", err)
+	}
+	if checkOpenSSH() != nil {
+		t.Skip("needs patched OpenSSH")
+	}
+	offer(p, strings.NewReader("Yes\n"), "ssh NAME."+f.domain)
+	checkConfig(f.include() + existing)
+	before, err := os.ReadFile(f.base + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Token = randomToken()
+	offer(p, strings.NewReader("n\n"), "Refresh")
+	if got, err := os.ReadFile(f.base + ".json"); err != nil || !bytes.Equal(before, got) {
+		t.Fatal("declining refresh replaced the managed profile")
+	}
+	offer(p, strings.NewReader("y\n"), "Hostname SSH enabled")
+	checkConfig(f.include() + existing)
+	if got, err := os.ReadFile(f.base + ".json"); err != nil || !bytes.Contains(got, []byte(p.Token)) {
+		t.Fatal("accepted refresh did not update the managed profile")
+	}
+}
+
+func TestSSHEnrollmentOptionalSetup(t *testing.T) {
+	_, _, p := tunnelFixture(t)
+	var out bytes.Buffer
+	for _, profile := range []Profile{{Identity: p.Identity}, {Authority: p.Authority}} {
+		if err := enrollSSH(profile, strings.NewReader("yes\n"), &out); err != nil || out.Len() != 0 {
+			t.Fatal("unexpected prompt without both key and authority", err)
+		}
+	}
+	f, _ := profileFleet(p)
+	const conflict = "Host *\n  ProxyJump bastion\n"
+	if err := atomicSSH(f.config, []byte(conflict)); err != nil {
+		t.Fatal(err)
+	}
+	if err := enrollSSH(p, strings.NewReader("y\n"), &out); err != nil || !strings.Contains(out.String(), "one ssh-config install") {
+		t.Fatal("optional setup prevented login or omitted recovery instructions", err)
+	}
+	if got, err := os.ReadFile(f.config); err != nil || string(got) != conflict {
+		t.Fatal("overwrote conflicting configuration")
+	}
+	p.Authority = "invalid"
+	if err := enrollSSH(p, nil, &out); err == nil {
+		t.Fatal("invalid authority must still fail login")
+	}
+}
+
 func TestSSHManagedFiles(t *testing.T) {
 	_, d, p := tunnelFixture(t)
 	f, _ := profileFleet(p)

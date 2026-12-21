@@ -19,7 +19,7 @@ rsync -av ./project/ playground.example.com:~/project/
 ssh -N -L 3000:localhost:3000 playground.example.com
 ```
 
-Approve the displayed device code and public key in the owner dashboard. Compare the fleet fingerprint with **Settings → SSH access**. Accept the prompt to add an Include at the start of your SSH config. For VS Code Remote SSH, select the same OpenSSH executable and connect to `playground.example.com`. Install rsync on both ends for file synchronization.
+Approve the displayed device code and public key in the owner dashboard. Compare the fleet fingerprint with **Settings → SSH access**. Return to the terminal and type `y` to enable hostname SSH. One adds an Include at the start of `~/.ssh/config` and saves the fleet profile in `~/.ssh/one/`. Pressing Enter skips setup. The host installer offers the same choice after key registration. For VS Code Remote SSH, select the same OpenSSH executable and connect to `playground.example.com`. Install rsync on both ends for file synchronization.
 
 If you declined or enrolled noninteractively, use `one ssh-config install` to opt in. `one ssh NAME` uses an isolated configuration and works without adding an Include. `one ssh-config remove` removes the Include, managed config, revocations and proxy credential for the selected fleet. It retains the trust pin and your regular CLI profile. Use separate `ONE_PROFILE` files to manage multiple fleets. Each hostname uses its own saved fleet credentials under `~/.ssh/one/` independently of the current CLI profile.
 

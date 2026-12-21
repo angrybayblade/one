@@ -23,6 +23,7 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"golang.org/x/term"
 )
 
 type fleetFiles struct{ domain, base, config string }
@@ -256,8 +257,17 @@ func (f fleetFiles) conflicts(raw string) error {
 	}
 	return nil
 }
-func enrollSSH(p Profile, output io.Writer) error {
-	if p.Authority == "" {
+
+// Never read a response from a pipe or ask a question the user can't see.
+func sshPromptInput(output io.Writer) io.Reader {
+	if tty, ok := output.(*os.File); ok && term.IsTerminal(int(tty.Fd())) && term.IsTerminal(int(os.Stdin.Fd())) {
+		return os.Stdin
+	}
+	return nil
+}
+
+func enrollSSH(p Profile, input io.Reader, output io.Writer) error {
+	if p.Authority == "" || p.Identity == "" {
 		return nil
 	}
 	f, err := profileFleet(p)
@@ -269,21 +279,42 @@ func enrollSSH(p Profile, output io.Writer) error {
 	}
 	key, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(p.Authority))
 	fmt.Fprintf(output, "Device approved · SSH identity registered\nFleet host authority %s\n", ssh.FingerprintSHA256(key))
-	if info, err := os.Stdin.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
-		fmt.Fprintf(output, "Enable direct SSH for *.%s? [Y/n] ", f.domain)
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	fmt.Fprintf(output, "\nUse SSH, SCP and VS Code with machine names like playground.%s.\n", f.domain)
+	if input != nil {
+		if _, err := f.installedConfig(); err == nil {
+			fmt.Fprintf(output, "Refresh the saved SSH profile for *.%s in ~/.ssh/one/ with this login? [y/N] ", f.domain)
+		} else {
+			fmt.Fprintf(output, "One will add an Include to ~/.ssh/config for *.%s and save the device profile in ~/.ssh/one/.\n", f.domain)
+			fmt.Fprint(output, "Enable hostname SSH on this computer? [y/N] ")
+		}
+		line, err := bufio.NewReader(input).ReadString('\n')
 		answer := strings.ToLower(strings.TrimSpace(line))
-		if err == nil && (answer == "" || answer == "y" || answer == "yes") {
-			if err = f.configure(p, true); err != nil {
-				return err
+		if err == nil && (answer == "y" || answer == "yes") {
+			if err := f.configure(p, true); err == nil {
+				fmt.Fprintf(output, "Hostname SSH enabled. Connect with ssh NAME.%s\n", f.domain)
+				fmt.Fprintln(output, "Undo with one ssh-config remove.")
+				return nil
+			} else {
+				// The approved CLI login is independent of OpenSSH integration.
+				fmt.Fprintf(output, "SSH setup could not finish: %v\n", err)
 			}
-			fmt.Fprintln(output, "SSH configuration installed")
-			return nil
 		}
 	}
-	fmt.Fprintln(output, "Use one ssh NAME or enable hostname access with one ssh-config install.")
+	fmt.Fprintln(output, "Connect with one ssh NAME. Enable hostname SSH later with one ssh-config install.")
 	return nil
 }
+
+func (f fleetFiles) installedConfig() ([]byte, error) {
+	raw, err := os.ReadFile(f.config)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if !bytes.HasPrefix(raw, []byte(f.include())) && !bytes.Contains(raw, []byte("\n"+f.include())) {
+		return nil, errors.New("SSH Include missing; run one ssh-config install")
+	}
+	return raw, nil
+}
+
 func sshConfigCLI(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) != 1 {
 		return errors.New("usage: one ssh-config install|status|remove")
@@ -328,9 +359,9 @@ func sshConfigCLI(ctx context.Context, args []string, out io.Writer) error {
 	if err = checkOpenSSH(); err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(f.config)
-	if err != nil || !bytes.Contains(raw, []byte(f.include())) {
-		return errors.New("SSH Include missing; run one ssh-config install")
+	raw, err := f.installedConfig()
+	if err != nil {
+		return err
 	}
 	if err = f.conflicts(string(raw)); err != nil {
 		return err

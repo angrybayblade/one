@@ -177,7 +177,7 @@ one egress grant NAME --credential CREDENTIAL
 one egress grant NAME --host HOST --secret-env VAR [--guest-env VAR] [--header Authorization]
 one egress revoke NAME --host HOST | one egress list|sync NAME
 one share NAME --port 8000 --visibility private|public|disabled
-one ssh-config install|status|remove
+one ssh-config install|status|remove  (optional hostname SSH setup offered at login)
 one ssh-ca rotate --config /etc/one/config.json
 one ssh NAME [-- SSH options or remote command]
 one open NAME [--print]
@@ -336,7 +336,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 				}
 			}
 		}
-		if e = enrollSSH(p, errOut); e != nil {
+		if e = enrollSSH(p, sshPromptInput(errOut), errOut); e != nil {
 			return e
 		}
 		if e = saveProfile(p); e != nil {
@@ -730,7 +730,15 @@ func (a APIClient) reportConnections(ctx context.Context, out io.Writer, v VM, p
 				fmt.Fprintln(out, "SSH access needs attention. Check Settings in the dashboard.")
 			default:
 				if v.SSHDestination != "" {
-					fmt.Fprintln(out, v.SSHCommand)
+					f, err := profileFleet(a.Profile)
+					if err == nil {
+						_, err = f.installedConfig()
+					}
+					if err == nil {
+						fmt.Fprintln(out, v.SSHCommand)
+					} else {
+						fmt.Fprintf(out, "To use %s, run one ssh-config install.\n", v.SSHCommand)
+					}
 				}
 				fmt.Fprintf(out, "one ssh %s\n", v.Name)
 			}

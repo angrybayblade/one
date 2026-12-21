@@ -328,7 +328,7 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 			}
 		}
 	}
-	return p, enrollSSH(p, log)
+	return p, enrollSSH(p, sshPromptInput(log), log)
 }
 func dnsSyncCLI(ctx context.Context, args []string) error {
 	var configPath, tokenPath string

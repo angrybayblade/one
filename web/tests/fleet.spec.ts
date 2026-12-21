@@ -1012,6 +1012,11 @@ test("hostname SSH stays compact and owners can disconnect a session", async ({ 
     if (path === "/ssh/sessions/test" && route.request().method() === "DELETE") active = false;
     const fixtures: Record<string, unknown> = {
       "/session": { authenticated: true }, "/host": { provider_label: "Firecracker", domain: "example.org" },
+      "/device/request": {
+        name: "My laptop", status: "pending", fingerprint: "SHA256:" + "a".repeat(43),
+        created: started, expires: new Date(Date.now() + 60000).toISOString(),
+      },
+      "/device/approve": { status: "approved" },
       "/vms": [vm], "/operations": [], "/credentials": [],
       "/keys": [{ id: "key", name: "My laptop", fingerprint: "SHA256:" + "a".repeat(43) }],
       "/tokens": [{ id: "cli", name: "CLI laptop", key_id: "key", expires: started }],
@@ -1025,12 +1030,24 @@ test("hostname SSH stays compact and owners can disconnect a session", async ({ 
   });
   for (const width of [1440, 390]) {
     await page.setViewportSize({width, height: 900});
+    await page.goto("/device/");
+    await page.getByLabel("Code from your terminal").fill("ABCD-1234");
+    await page.getByRole("button", { name: "Review request" }).click();
+    await page.getByRole("button", { name: "Approve computer", exact: true }).click();
+    await expect(page.getByRole("status")).toContainText("one ssh-config install");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     for (const [path, label] of [
       ["machines/playground", vm.ssh_command], ["settings", "Fleet host authority"],
       ["activity", "playground · connected"], ["network", "Disconnect"],
     ]) {
       await page.goto("/" + path + "/");
       await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
+      if (path === "settings" || path === "machines/playground") {
+        await expect(page.getByText("one ssh-config install", { exact: true })).toBeVisible();
+      }
+      if (path === "settings") {
+        await expect(page.getByText("one login --endpoint http://127.0.0.1:17080", { exact: true })).toBeVisible();
+      }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({path: resolve("../dist/ssh-" + path.split("/")[0] + "-" + width + ".png")});
     }

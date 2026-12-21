@@ -118,6 +118,7 @@ export const tasks: Guide[] = [
           <p>Install the native One CLI on the new workstation with <code>make install</code> from the checkout. Run login with your dashboard’s full URL.</p>
           <Commands where="New workstation">{pathSetup + '\none login --endpoint https://one.vm.example.com'}</Commands>
           <p>Sign in as the owner and enter the code printed by this workstation. Check the request age and source IP. Compare the SSH fingerprint against the terminal before approving. Approval grants fleet management access. Approving a key also grants SSH with sudo on existing and future machines.</p>
+          <p>For fleets using the SSH gateway, return to the terminal and type <code>y</code> to let One update <code>~/.ssh/config</code>. You can then use <code>ssh sandbox.vm.example.com</code>. Press Enter to skip this step and use <code>one ssh</code>. You can enable hostname SSH later with <code>one ssh-config install</code>.</p>
           <Commands where="New workstation">{'one list\none ssh sandbox'}</Commands>
         </>,
         expect: "Your machines appear in one list. For a running real VM, one ssh opens a shell as fleet.",

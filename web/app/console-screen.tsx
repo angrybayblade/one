@@ -335,7 +335,7 @@ function ResourceFields({
   );
 }
 
-function DeviceApproval({ done }: { done: () => void }) {
+function DeviceApproval({ done, hostnameSSH }: { done: () => void; hostnameSSH: boolean }) {
   type Device = { name: string; fingerprint: string; status: string; expires: string; created: string; request_ip: string };
   const [device, setDevice] = useState<Device | null>(null);
   const [code, setCode] = useState("");
@@ -458,7 +458,9 @@ function DeviceApproval({ done }: { done: () => void }) {
         {decided && (
           <p role="status">
             {device?.status === "approved"
-              ? "Return to your terminal. Your CLI will finish signing in automatically."
+              ? hostnameSSH && device.fingerprint
+                ? "Return to your terminal to choose whether One can update ~/.ssh/config for hostname SSH. You can also run one ssh-config install later."
+                : "Return to your terminal. Your CLI will finish signing in automatically."
               : "This request was denied. The CLI has not received access."}
           </p>
         )}
@@ -777,9 +779,14 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
   if (tab === "device")
     return (
       <DeviceApproval
+        hostnameSSH={!!gateway?.authority}
         done={() => router.push("/machines/")}
       />
     );
+  const endpoint = window.location.hostname === "one.localhost"
+    ? `http://127.0.0.1:${window.location.port}`
+    : window.location.origin;
+  const loginCommand = `one login --endpoint ${endpoint}`;
   return (
     <div className="app-shell">
       <a
@@ -1342,7 +1349,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                   </div>
                   <small className="muted">
                     {active.ssh_destination && active.ssh_ready ? (
-                      <span>Encrypted tunnel · Approved devices<br /><code>one ssh {active.name}</code></span>
+                      <span>Enable hostname SSH with <code>one ssh-config install</code><br />Or use <code>one ssh {active.name}</code></span>
                     ) : session.demo
                       ? "Guest SSH is available on an installed host."
                       : !keys.length
@@ -1558,12 +1565,14 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                 <div className="cli-onboarding">
                   <div>
                     <h3>Connect this computer</h3>
-                    <p className="muted small">Run this command, then enter its code in your browser. One registers your public key and creates a local key if needed.</p>
+                    <p className="muted small">Run this command, then approve the code and public key in your browser. {gateway?.authority
+                      ? <>Return to the terminal to enable hostname SSH, or run <code>one ssh-config install</code> later.</>
+                      : "One creates a local key if needed."}</p>
                   </div>
                   <div className="code-copy">
-                    <code>{`one login --endpoint ${typeof window !== "undefined" ? window.location.origin : "https://one.example.com"}`}</code>
+                    <code>{loginCommand}</code>
                     <Copy
-                      value={`one login --endpoint ${typeof window !== "undefined" ? window.location.origin : "https://one.example.com"}`}
+                      value={loginCommand}
                       label="Copy CLI login command"
                     />
                   </div>

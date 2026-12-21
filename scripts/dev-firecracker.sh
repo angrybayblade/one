@@ -67,6 +67,12 @@ case "$1" in
             const p = JSON.parse(require("fs").readFileSync(process.argv[1]))
             process.exit(p.ssh_authority && p.endpoint === process.argv[2] ? 0 : 1)
         ' "$state/profile.json" "$endpoint"; then
+            # Resuming a preview skips interactive login. Never prompt or
+            # change the user's SSH config as a side effect of starting it.
+            if ! grep -Fqx "Include \"$HOME/.ssh/one/localhost.conf\" # One localhost" "$HOME/.ssh/config" 2>/dev/null; then
+                echo "To use ssh playground.localhost, enable hostname SSH in another terminal:"
+                echo "  ONE_PROFILE=$state/profile.json one ssh-config install"
+            fi
             exit 0
         fi
         token=$(remote 'sudo cat /var/lib/one-dev/bootstrap.json' | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).token')
