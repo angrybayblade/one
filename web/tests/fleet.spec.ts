@@ -237,72 +237,37 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   });
   await expect(page.locator(".one-app")).toHaveAttribute(
     "data-design-version",
-    "1.0.3",
+    "1.0.4",
   );
-  await expect(page.locator(".one-app")).toHaveAttribute(
-    "data-finish",
-    "silver",
-  );
-  const canvasTone = () =>
-    page.locator(".one-app").evaluate((element) => {
-      const rgb = getComputedStyle(element)
-        .backgroundColor.match(/\d+/g)!
-        .slice(0, 3)
-        .map(Number);
-      return rgb.reduce((sum, value) => sum + value, 0) / 3;
-    });
-  expect(await canvasTone()).toBeGreaterThan(10);
-  expect(await canvasTone()).toBeLessThan(25);
-  const appearance = page.getByRole("group", { name: "Appearance" });
+  const app = page.locator(".one-app");
+  await expect(app).toHaveAttribute("data-finish", "mixed");
+  await expect(app).toHaveCSS("background-color", "rgb(15, 15, 15)");
   const settingsLink = page.getByRole("link", { name: "Settings", exact: true });
   const machinesLink = page.getByRole("link", { name: "Machines", exact: true });
-  await expect(appearance).toHaveCount(0);
   await settingsLink.click();
-  await appearance.getByRole("button", { name: "Mixed", exact: true }).click();
-  await expect(page.locator(".one-app")).toHaveAttribute("data-finish", "mixed");
   const installation = page.getByRole("region", { name: "Installation and appearance" });
-  await expect(installation.locator('[data-steel="silver"] > canvas[data-steel-canvas]')).toBeVisible();
-  await expect(installation.getByRole("complementary", { name: "Appearance" })).toHaveAttribute("data-steel", "graphite");
-  // Compare the same band of brushed graphite on panels of different heights.
-  // Averaging across the grain excludes text, controls and the edge bevel.
-  const graphiteTone = (name: string) =>
-    page.getByRole("region", { name, exact: true })
-      .locator(":scope > canvas[data-steel-canvas]")
-      .evaluate((canvas: HTMLCanvasElement) => {
-        const scale = canvas.height / canvas.clientHeight;
-        const pixels = canvas.getContext("2d")!
-          .getImageData(20, 80 * scale, canvas.width - 40, 24 * scale).data;
-        let sum = 0;
-        for (let i = 0; i < pixels.length; i += 4) sum += pixels[i + 1];
-        return sum / (pixels.length / 4);
-      });
-  await expect.poll(async () => {
-    const [ssh, tokens] = await Promise.all([graphiteTone("SSH access"), graphiteTone("API tokens")]);
-    return Math.abs(ssh - tokens);
-  }).toBeLessThan(0.75);
+  const appearance = installation.getByRole("complementary", { name: "Appearance" });
+  await expect(appearance.getByRole("slider")).toHaveCount(2);
+  await expect(appearance.getByRole("button")).toHaveCount(1);
+  await expect(installation.locator('[data-steel="silver"] > canvas[data-steel-canvas]')).toHaveCount(2);
+  // A legacy theme must never override the shared finish or discard slider values.
+  await page.evaluate(() => localStorage.setItem("one.appearance", "dark"));
   await installation.getByLabel("Roughness").fill("0.62");
   await installation.getByLabel("Brush depth").fill("1.1");
   await page.reload();
+  await expect(app).toHaveAttribute("data-finish", "mixed");
   await expect(installation.getByLabel("Roughness")).toHaveValue("0.62");
   await expect(installation.getByLabel("Brush depth")).toHaveValue("1.1");
   await installation.getByRole("button", { name: "Reset material controls" }).click();
   await expect(installation.getByLabel("Roughness")).toHaveValue("0.48");
   await expect(installation.getByLabel("Brush depth")).toHaveValue("0.8");
-  await expect(page.locator(".one-app")).toHaveAttribute("data-finish", "silver");
-  await appearance.getByRole("button", { name: "Graphite", exact: true }).click();
+  await expect(app).toHaveAttribute("data-finish", "mixed");
+  await page.evaluate(() => localStorage.setItem("one.appearance", "silver"));
   await machinesLink.click();
   await expect(page).toHaveURL(/\/machines\/$/);
   await page.reload();
   await expect(page.getByRole("heading", { name: "Machines." })).toBeVisible();
-  await expect(page.locator(".one-app")).toHaveAttribute("data-finish", "dark");
-  expect(await canvasTone()).toBeLessThan(50);
-  await settingsLink.click();
-  await expect(appearance.getByRole("button", { name: "Graphite" })).toHaveAttribute("aria-pressed", "true");
-  await appearance.getByRole("button", { name: "Silver", exact: true }).click();
-  await machinesLink.click();
-  await expect(page).toHaveURL(/\/machines\/$/);
-  expect(await canvasTone()).toBeGreaterThan(10);
-  expect(await canvasTone()).toBeLessThan(25);
+  await expect(app).toHaveAttribute("data-finish", "mixed");
 
   const showroom = await page.context().newPage();
   try {
@@ -318,9 +283,19 @@ test("owner can create, resize, publish, manage credentials and delete machines"
     await showroom.close();
   }
 
-  for (const region of [page.locator(".topbar"), page.getByRole("region", { name: "Host capacity" }), page.getByRole("region", { name: "Machine inventory" })]) {
-    await expect(region).toHaveAttribute("data-steel", "graphite");
-    await expect(region.locator("canvas[data-steel-canvas]")).toBeVisible();
+  await expect(page.locator(".topbar")).toHaveCSS("background-color", "rgb(15, 15, 15)");
+  for (const region of [page.getByRole("region", { name: "Host capacity" }), page.getByRole("region", { name: "Machine inventory" })]) {
+    await expect(region).toHaveAttribute("data-steel", "silver");
+    const face = region.locator(":scope > canvas[data-steel-canvas]");
+    await expect(face).toBeVisible();
+    // Sample across the grain at mid-height to catch a regression to dim steel.
+    await expect.poll(() => face.evaluate((canvas: HTMLCanvasElement) => {
+      const pixels = canvas.getContext("2d")!
+        .getImageData(10, Math.floor(canvas.height / 2), canvas.width - 20, 1).data;
+      let sum = 0;
+      for (let i = 1; i < pixels.length; i += 4) sum += pixels[i];
+      return Math.round(sum / (pixels.length / 4));
+    })).toBeCloseTo(178, -1);
   }
 
   await page.getByRole("link", { name: "Network", exact: true }).click();
@@ -334,9 +309,7 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   await expect(
     page.getByRole("heading", { name: "SSH access", exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByText("Connect this computer", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add device" })).toBeVisible();
   const shared = page.getByRole("region", { name: "Shared outbound credentials" });
   await shared.getByRole("button", { name: "Add credential" }).click();
   await expect(dialog).toHaveAccessibleName("Add credential");
@@ -372,17 +345,19 @@ test("owner can create, resize, publish, manage credentials and delete machines"
       Buffer.from("0000000b7373682d6564323535313900000020", "hex"),
       rawKey,
     ]).toString("base64");
-  await page.getByText("Add a public key manually", { exact: true }).click();
+  await page.getByRole("button", { name: "Add device" }).click();
+  await dialog.getByText("Add a public key manually", { exact: true }).click();
   await page.getByLabel("Key name", { exact: true }).fill("test-laptop");
   await page.getByLabel("Public key", { exact: true }).fill(sshKey);
   await page.getByRole("button", { name: "Add SSH key", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Remove key test-laptop" }),
   ).toBeVisible();
-  await expect(
-    page.getByLabel("SSH access for dev-box", { exact: true }),
-  ).toContainText("Up to date");
+  await page.locator(".fleet-access summary").click();
+  await expect(page.getByLabel("SSH access for dev-box", { exact: true })).toContainText("Up to date");
   await page.getByRole("button", { name: "Remove key test-laptop" }).click();
+  await dialog.getByRole("button", { name: "Remove SSH key" }).click();
+  await expect(dialog).toBeHidden();
   await expect(
     page.getByLabel("SSH access for dev-box", { exact: true }),
   ).toContainText("No approved devices");
@@ -455,6 +430,8 @@ test("owner can create, resize, publish, manage credentials and delete machines"
       page.getByRole("button", { name: /^Remove key / }),
     ).toHaveCount(1);
     await page.getByRole("button", { name: /^Remove key / }).click();
+    await dialog.getByRole("button", { name: "Remove SSH key" }).click();
+    await expect(dialog).toBeHidden();
     const revoked = await fetch("http://127.0.0.1:17080/api/v1/vms", {
       headers: { Authorization: `Bearer ${profile.token}` },
     });
@@ -468,19 +445,24 @@ test("owner can create, resize, publish, manage credentials and delete machines"
     rmSync(cliHome, { recursive: true, force: true });
   }
 
-  await page.getByLabel("Token name").fill("browser-test");
   await page.getByRole("button", { name: "Create token", exact: true }).click();
-  await expect(page.getByText("Copy your token now")).toBeVisible();
+  await dialog.getByLabel("Token name").fill("browser-test");
+  await dialog.getByRole("button", { name: "Create token", exact: true }).click();
+  await expect(dialog).toHaveAccessibleName("Copy your token now");
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: "I’ve saved it" }).click();
   await expect(
     page.getByRole("button", { name: "Revoke token browser-test" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Revoke token browser-test" }).click();
+  await dialog.getByRole("button", { name: "Revoke token" }).click();
+  await expect(dialog).toBeHidden();
   await expect(
     page.getByRole("button", { name: "Revoke token browser-test" }),
   ).toHaveCount(0);
   await page.getByRole("link", { name: "Activity", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Operation history" }),
+    page.getByRole("heading", { name: "Event history" }),
   ).toBeVisible();
   await expect(
     page.getByText("succeeded", { exact: true }).first(),
@@ -527,9 +509,10 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   await page.getByLabel("6-digit code").fill(authenticatorCode(setupKey));
   await page.getByRole("button", { name: "Verify", exact: true }).click();
   await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Change password", exact: true }).click();
   await page.getByLabel("Current password", { exact: true }).fill("one-browser-test-password");
   await page.getByLabel("New password", { exact: true }).fill("one-browser-new-password");
-  await page.getByRole("button", { name: "Change password", exact: true }).click();
+  await dialog.getByRole("button", { name: "Change password", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Sign in to One" })).toBeVisible();
   await page.getByLabel("Password", { exact: true }).fill("one-browser-new-password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -550,9 +533,10 @@ test("owner can create, resize, publish, manage credentials and delete machines"
   }
   await expect(page.getByRole("button", { name: /^Remove passkey/ })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Remove authenticator app" })).toHaveCount(0);
-  expect(await page.locator(".factor-list").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
-  await page.getByLabel("Current password", { exact: true }).fill("one-browser-new-password");
+  expect(await page.getByRole("region", { name: "Sign-in methods" }).evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
   await page.getByRole("button", { name: "Sign out everywhere", exact: true }).click();
+  await page.getByLabel("Current password", { exact: true }).fill("one-browser-new-password");
+  await dialog.getByRole("button", { name: "Sign out everywhere", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Sign in to One" })).toBeVisible();
   // Only the disposable demo database is accessible to this reset command.
   const config = join(dir, "config.json");
@@ -689,10 +673,7 @@ test("steel showroom renders WebGL, responds to controls and keeps actions isola
     page.getByRole("switch", { name: "Cursor lighting" }),
   ).toHaveCount(0);
   await page.screenshot({ path: resolve("../dist/one-design.png") });
-  await page.getByRole("button", { name: "Silver", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Silver", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: /^(Mixed|Graphite|Silver)$/ })).toHaveCount(0);
   await page.getByLabel("Roughness").fill("0.75");
   await expect(page.getByLabel("Roughness")).toHaveValue("0.75");
   await page.getByRole("button", { name: "Reset material controls" }).click();
@@ -769,10 +750,8 @@ test("steel showroom keeps a static finish without WebGL and respects reduced mo
   await expect(
     page.getByRole("switch", { name: "Cursor lighting" }),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Silver", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Silver", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("Roughness")).toBeDisabled();
+  await expect(page.getByLabel("Brush depth")).toBeDisabled();
   await page.getByRole("button", { name: "Open dialog" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -786,7 +765,6 @@ test("steel backgrounds stay attached during scroll before a shader redraw", asy
   await expect(
     page.getByText("WebGL material renderer", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Silver", exact: true }).click();
   await expect
     .poll(() =>
       page.locator("[data-steel-painted] > canvas[data-steel-canvas]").count(),
@@ -871,7 +849,6 @@ test("silver table hover stays translucent instead of turning the row white", as
   await expect(
     page.getByText("WebGL material renderer", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Silver", exact: true }).click();
   const row = page
     .getByRole("row")
     .filter({ has: page.getByLabel("Select forge", { exact: true }) });
@@ -923,10 +900,9 @@ test("showroom sections support mobile navigation, deep links and legacy bookmar
   await expect(page).toHaveURL(/\/design\/foundation\/$/);
   const sections = page.getByRole("navigation", { name: "Design sections" });
   await expect(sections.getByRole("link", { name: "Foundation" })).toHaveAttribute("aria-current", "page");
-  await page.getByRole("button", { name: "Graphite", exact: true }).click();
   await sections.getByRole("link", { name: "Components" }).click();
   await expect(page).toHaveURL(/\/design\/components\/$/);
-  await expect(page.locator("[data-design-version]")).toHaveAttribute("data-finish", "dark");
+  await expect(page.locator("[data-design-version]")).toHaveAttribute("data-finish", "mixed");
   await expect(page.getByRole("button", { name: "Open dialog" })).toBeVisible();
   await expect(page.getByLabel("Roughness")).toHaveCount(0);
   await sections.getByRole("link", { name: "Composition" }).click();
@@ -998,12 +974,57 @@ test("deployment examples link to the DNS, runtime and network instructions they
   await expect(page.getByRole("heading", { name: "Trace a private HTTPS app" })).toBeVisible();
 });
 
+test("activity combines both histories by time and filters expandable rows", async ({ page }) => {
+  const fixtures: Record<string, unknown> = {
+    "/session": { authenticated: true },
+    "/host": { provider_label: "Firecracker", domain: "example.org" },
+    "/operations": [
+      { id: "op_1", vm: "alpha", action: "create", status: "succeeded", created_at: "2026-01-01T00:00:01Z" },
+      { id: "op_2", vm: "beta", action: "start", status: "failed", error: "Insufficient memory", created_at: "2026-01-01T00:00:03Z" },
+    ],
+    "/tokens": [{ id: "cli", name: "My laptop" }],
+    "/ssh/sessions": { sessions: [], events: [
+      { machine: "alpha", device: "cli", event: "connected", time: "2026-01-01T00:00:02Z" },
+      { machine: "", device: "old", event: "rejected", time: "2026-01-01T00:00:04Z" },
+    ] },
+  };
+  await page.route("**/api/v1/**", route => {
+    const path = new URL(route.request().url()).pathname.slice("/api/v1".length);
+    return route.fulfill({ json: fixtures[path] ?? [] });
+  });
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 840 });
+    await page.goto("/activity/");
+    const history = page.getByRole("region", { name: "Event history" });
+    const rows = history.locator("summary");
+    await expect(rows).toHaveText([/rejected/i, /failed/i, /connected/i, /succeeded/i]);
+    if (width === 1440) {
+      expect(await rows.evaluateAll(items => items.map(row => row.getBoundingClientRect().height))).toEqual([40, 40, 40, 40]);
+    }
+    await history.getByRole("button", { name: "SSH" }).click();
+    await expect(rows).toHaveText([/rejected/i, /connected/i]);
+    await rows.first().click();
+    await expect(history.getByText("Former device")).toBeVisible();
+    await rows.last().press("Enter");
+    await expect(history.getByText("My laptop")).toBeVisible();
+    await history.getByRole("button", { name: "Machines" }).click();
+    await expect(rows).toHaveText([/failed/i, /succeeded/i]);
+    await expect(history.getByText("Insufficient memory")).toBeHidden();
+    await rows.first().click();
+    await expect(history.getByText("op_2")).toBeVisible();
+    await expect(history.getByText("Insufficient memory")).toBeVisible();
+    await history.getByRole("button", { name: "All" }).click();
+    await expect(rows).toHaveCount(4);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+});
+
 test("hostname SSH stays compact and owners can disconnect a session", async ({ page }) => {
   const vm = {
     id: "test-vm", name: "playground", state: "running", private_ip: "10.0.0.2",
     resources: { cpu: 1, memory_mib: 1024, disk_gib: 10 }, http_port: 8000,
     visibility: "private", url: "https://playground.example.org", created_at: "2026-01-01T00:00:00Z",
-    ssh_destination: "playground.example.org", ssh_command: "ssh playground.example.org", ssh_ready: true,
+    ssh_destination: "playground.example.org", ssh_command: "ssh playground.example.org", ssh_ready: true, access_status: "ready",
   };
   const started = new Date(Date.now() - 60000).toISOString();
   let active = true;
@@ -1037,16 +1058,38 @@ test("hostname SSH stays compact and owners can disconnect a session", async ({ 
     await expect(page.getByRole("status")).toContainText("one ssh-config install");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     for (const [path, label] of [
-      ["machines/playground", vm.ssh_command], ["settings", "Fleet host authority"],
-      ["activity", "playground · connected"], ["network", "Disconnect"],
+      ["machines/playground", vm.ssh_command], ["settings", "Add device"],
+      ["activity", "connected"], ["network", "Disconnect"],
     ]) {
       await page.goto("/" + path + "/");
       await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
-      if (path === "settings" || path === "machines/playground") {
+      if (path === "machines/playground") {
         await expect(page.getByText("one ssh-config install", { exact: true })).toBeVisible();
       }
+      if (path === "activity") {
+        const history = page.getByRole("region", { name: "Event history" });
+        await expect(history.locator("summary")).toContainText("playground");
+        await history.getByRole("button", { name: "Machines" }).click();
+        await expect(history.getByRole("status")).toHaveText("No machine operations yet.");
+        await history.getByRole("button", { name: "All" }).click();
+      }
       if (path === "settings") {
-        await expect(page.getByText("one login --endpoint http://127.0.0.1:17080", { exact: true })).toBeVisible();
+        const ssh = page.getByRole("region", { name: "SSH access", exact: true });
+        const add = ssh.getByRole("button", { name: "Add device" });
+        await expect(ssh.getByText("My laptop")).toBeVisible();
+        await ssh.locator("summary").click();
+        await expect(ssh.getByText("Fleet host authority")).toBeVisible();
+        await expect(ssh.getByLabel("SSH access for playground")).toContainText("Up to date");
+        await add.click();
+        const connect = page.getByRole("dialog", { name: "Connect this computer" });
+        await expect(connect.getByText("one login --endpoint http://127.0.0.1:17080", { exact: true })).toBeVisible();
+        await expect(connect.getByText("one ssh-config install", { exact: true })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(add).toBeFocused();
+        if (width === 1440) {
+          const heights = await page.locator(".settings-table tbody tr").evaluateAll(items => items.map(row => row.getBoundingClientRect().height));
+          expect(heights).toEqual([40, 40]);
+        }
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({path: resolve("../dist/ssh-" + path.split("/")[0] + "-" + width + ".png")});

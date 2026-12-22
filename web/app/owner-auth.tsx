@@ -4,9 +4,10 @@ import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Button } from "../design-system/components";
 import { api } from "./api";
+import { Modal } from "./console-modal";
 
 type Method = "totp" | "passkey" | "recovery";
-type Change = { action: "add" | "regenerate" | "remove-totp" | "remove-passkey"; target?: string };
+export type FactorChange = { action: "add" | "regenerate" | "remove-totp" | "remove-passkey"; target?: string };
 type Flow = { mode: "claim" | "login" | "reset" | "verify" | "add"; change_id: string; totp: boolean; passkeys: number; recovery: boolean };
 type Verified = Flow | { recovery_codes?: string[] };
 export type OwnerSession = {
@@ -39,15 +40,18 @@ async function checkPasskey(enroll: boolean, headers?: Record<string, string>) {
   return api<Verified>("/mfa/passkey/finish", "POST", credential.toJSON(), headers);
 }
 
-export function OwnerAuth({ session, claimPage = false, manage = false, onDone }: {
-  session: OwnerSession; claimPage?: boolean; manage?: boolean; onDone: () => Promise<void>;
+export function OwnerAuth({ session, claimPage = false, manage, onDone }: {
+  session: OwnerSession;
+  claimPage?: boolean;
+  manage?: { change: FactorChange; close: () => void };
+  onDone: () => Promise<void>;
 }) {
   const [claim, setClaim] = useState("");
   const [flow, setFlow] = useState<Flow>();
   const [method, setMethod] = useState<Method>();
   const [setup, setSetup] = useState<{ secret: string; qr: string }>();
   const [codes, setCodes] = useState<string[]>();
-  const [change, setChange] = useState<Change>();
+  const change = manage?.change;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -71,7 +75,8 @@ export function OwnerAuth({ session, claimPage = false, manage = false, onDone }
     void run(() => action(data));
   }
   function reset() {
-    setFlow(undefined); setMethod(undefined); setSetup(undefined); setChange(undefined); setCodes(undefined); setError("");
+    setFlow(undefined); setMethod(undefined); setSetup(undefined); setCodes(undefined); setError("");
+    manage?.close();
   }
   async function finish(result: Verified) {
     if ("mode" in result) {
@@ -95,34 +100,6 @@ export function OwnerAuth({ session, claimPage = false, manage = false, onDone }
     if (choice === "totp" && enroll) setSetup(await api("/mfa/totp/start", "POST", undefined, headers));
   }
 
-  if (manage && !change) {
-    const canRemove = (session.passkeys ?? 0) + Number(!!session.totp) > 1;
-    return <div className="owner-auth factor-list">
-      <div className="factor-summary">
-        <div>
-          <h3>Second factors</h3>
-          <p>{canRemove ? "Verify an existing method to make changes." : "Add a backup before removing your only sign-in method."}</p>
-        </div>
-        <Button kind="dark" onClick={() => setChange({ action: "add" })}>Set up a factor</Button>
-      </div>
-      {session.totp && <div className="factor-row">
-        <span>Authenticator app</span>
-        <Button kind="ghost" disabled={!canRemove} aria-label="Remove authenticator app" onClick={() => setChange({ action: "remove-totp" })}>Remove</Button>
-      </div>}
-      {session.passkey_ids?.map(id => {
-        const last = session.passkey_last_used?.[id];
-        return <div className="factor-row" key={id}>
-          <span>Passkey <code>{id.slice(0, 8)}</code>{last && <small>Last used {new Date(last).toLocaleString()}</small>}</span>
-          <Button kind="ghost" disabled={!canRemove} aria-label={`Remove passkey ${id.slice(0, 8)}`} onClick={() => setChange({ action: "remove-passkey", target: id })}>Remove</Button>
-        </div>;
-      })}
-      <div className="factor-row">
-        <span>Recovery codes <small>{session.recovery_remaining ?? 0} remaining</small></span>
-        <Button kind="ghost" aria-label="Regenerate recovery codes" onClick={() => setChange({ action: "regenerate" })}>Regenerate</Button>
-      </div>
-    </div>;
-  }
-
   const claiming = !manage && (claimPage || session.needs_setup);
   const recovering = claim.startsWith("reset-");
   const fresh = claiming && (recovering || !session.password_configured);
@@ -135,8 +112,8 @@ export function OwnerAuth({ session, claimPage = false, manage = false, onDone }
   const heading = codes ? "Save your recovery codes" : enroll ? "Set up a second factor" :
     action ?? (flow ? "Verify your sign-in" : recovering ? "Reset owner access" : claiming ? "Claim your dashboard" : "Sign in to One");
 
-  return <div className="owner-auth">
-    {manage ? <h3>{heading}</h3> : <h2>{heading}</h2>}
+  const content = <div className="owner-auth">
+    {!manage && <h2>{heading}</h2>}
     {codes ? <>
       {recovering && <p>Owner access was reset. Sign in again after saving your codes.</p>}
       <p>Store these codes in your password manager. Each can be used once after your password if you lose your second factor.</p>
@@ -196,4 +173,8 @@ export function OwnerAuth({ session, claimPage = false, manage = false, onDone }
     {!claiming && !manage && <Link className="text-button" href="/docs/self-host/owner/">Need help recovering access?</Link>}
     {error && <p className="alert error" role="alert">{error}</p>}
   </div>;
+
+  return manage ? (
+    <Modal title={heading} pending={busy} dismissible={!codes} close={reset}>{content}</Modal>
+  ) : content;
 }

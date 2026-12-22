@@ -100,7 +100,6 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 15px;
 }
 .controls .controlHead h2 {
   display: flex;
@@ -112,11 +111,12 @@
 .controlHead svg {
   color: var(--face-muted);
 }
-.controls .finishSwitch { margin-bottom: 17px; }
 .sliders {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 24px;
+  margin-block: auto;
+  padding-block: 16px;
 }
 .controls .sliders label {
   display: grid;
@@ -129,6 +129,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.sliders input {
+  margin-inline: 0;
 }
 .sliders input:disabled {
   opacity: 0.55;
@@ -147,7 +150,6 @@
 }
 .renderer > span:last-child {
   margin-left: auto;
-  opacity: 0.6;
 }
 .rendererDot {
   width: 3px;
@@ -156,17 +158,13 @@
   background: #64717c;
 }
 .rendererLive {
-  background: #a4baa6;
+  background: #455e4b;
   box-shadow: 0 0 5px #a4baa61a;
-}
-:global([data-finish="dark"]) .specimen {
-  color: #c5cbd1;
-  text-shadow: 0 1px 0 #0009;
 }
 
 .controls > .renderer {
-  margin-top: auto;
-  padding-top: 16px;
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
 }
 
 @media (max-width: 1080px) {
@@ -212,13 +210,8 @@
   .controls {
     padding: 14px;
   }
-  .controlHead {
-    margin-bottom: 12px;
-  }
-  .controls .finishSwitch {
-    margin-bottom: 15px;
-  }
   .sliders {
+    padding-block: 12px 20px;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
@@ -228,6 +221,20 @@
   }
   .sliders output {
     font-size: 10px;
+  }
+}
+
+.installation {
+  composes: foundation;
+  row-gap: 12px;
+}
+.installation > * {
+  grid-column: 1;
+  min-width: 0;
+}
+@media (min-width: 561px) {
+  .installation > .controls {
+    grid-area: 2 / 2;
   }
 }
 

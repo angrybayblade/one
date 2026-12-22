@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { LucideIcon } from "lucide-react";
+import { Plus, type LucideIcon } from "lucide-react";
 import s from "./composition.module.css";
 
 export function PageHeading({
@@ -61,11 +61,38 @@ export function SectionHead({
   );
 }
 
+export function SectionAction({
+  children,
+  short,
+  onClick,
+  disabled,
+}: {
+  children: string;
+  short?: string;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className={s.sectionAction}
+      aria-label={children}
+      aria-haspopup="dialog"
+      onClick={onClick}
+      disabled={disabled}
+    >
+      <span className={short ? s.fullLabel : undefined}>{children}</span>
+      {short && <span className={s.shortLabel}>{short}</span>}
+      <Plus size={16} aria-hidden="true" />
+    </button>
+  );
+}
+
 export function SteelPanel({
   children,
   className = "",
   label,
-  surface = "graphite",
+  surface = "silver",
 }: {
   children: ReactNode;
   className?: string;

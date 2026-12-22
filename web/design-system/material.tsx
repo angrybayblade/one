@@ -2,7 +2,6 @@
 
 import type { ReactNode } from "react";
 import { RotateCcw, SlidersHorizontal } from "lucide-react";
-import { FinishPicker } from "./components";
 import { APPROVED_MATERIAL, MATERIAL_RANGES } from "./tokens";
 import type { RendererState, SteelSettings } from "./steel-surface";
 import s from "./material.module.css";
@@ -61,7 +60,7 @@ export function MaterialControls({ settings, renderer, onChange, title }: {
 }) {
   const heading = title ?? "Material controls";
   return (
-    <aside className={s.controls} data-steel="graphite" aria-label={heading}>
+    <aside className={s.controls} data-steel="silver" aria-label={heading}>
       <div className={s.controlHead}>
         <h2><SlidersHorizontal size={13} />{heading}</h2>
         <button
@@ -73,12 +72,6 @@ export function MaterialControls({ settings, renderer, onChange, title }: {
           <RotateCcw size={12} />
         </button>
       </div>
-      <FinishPicker
-        className={s.finishSwitch}
-        label={title}
-        value={settings.finish}
-        onChange={(finish) => onChange({ ...settings, finish })}
-      />
       <div className={s.sliders}>
         {MATERIAL_RANGES.map(({ key, label, min, max }) => (
           <label key={key} htmlFor={`steel-control-${key}`}>

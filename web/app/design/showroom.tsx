@@ -228,7 +228,7 @@ export function Showroom({ section }: { section?: Section }) {
       className={`one-system ${s.lab}`}
       data-renderer={renderer}
       data-design-version={DESIGN_SYSTEM_VERSION}
-      data-finish={settings.finish}
+      data-finish="mixed"
     >
       <SteelSurface root={root} settings={settings} onState={onRenderer} />
       <div className={s.content}>
@@ -272,7 +272,7 @@ export function Showroom({ section }: { section?: Section }) {
             }
             description={
               section === "foundation"
-                ? "Material finishes and the graphite color palette."
+                ? "Material controls and the graphite color palette."
                 : section === "components"
                   ? "Controls, typography, navigation, and overlays."
                   : section === "composition"
@@ -366,7 +366,7 @@ export function Showroom({ section }: { section?: Section }) {
                 </span>
               </div>
               <div className={s.componentGrid}>
-                <section className={s.panel} data-steel="graphite">
+                <section className={s.panel} data-steel="silver">
                   <SectionHead
                     number="03"
                     title="Actions"
@@ -461,7 +461,7 @@ export function Showroom({ section }: { section?: Section }) {
                   </div>
                 </section>
 
-                <section className={s.panel} data-steel="graphite">
+                <section className={s.panel} data-steel="silver">
                   <SectionHead
                     number="04"
                     title="Inputs & controls"
@@ -553,7 +553,7 @@ export function Showroom({ section }: { section?: Section }) {
                   </div>
                 </section>
 
-                <section className={s.panel} data-steel="graphite">
+                <section className={s.panel} data-steel="silver">
                   <SectionHead
                     number="05"
                     title="Navigation & overlays"
@@ -722,7 +722,7 @@ export function Showroom({ section }: { section?: Section }) {
                   </div>
                 </section>
 
-                <section className={s.panel} data-steel="graphite">
+                <section className={s.panel} data-steel="silver">
                   <SectionHead
                     number="06"
                     title="Type & indicators"
@@ -762,7 +762,7 @@ export function Showroom({ section }: { section?: Section }) {
             <>
               <section
                 className={`${s.panel} ${s.fleetPanel}`}
-                data-steel="graphite"
+                data-steel="silver"
               >
                 <SectionHead
                   number="07"
@@ -1008,7 +1008,7 @@ export function Showroom({ section }: { section?: Section }) {
               </section>
 
               <div className={s.bottomGrid}>
-                <section className={s.panel} data-steel="graphite">
+                <section className={s.panel} data-steel="silver">
                   <SectionHead
                     number="08"
                     title="System feedback"
@@ -1046,7 +1046,7 @@ export function Showroom({ section }: { section?: Section }) {
                     </div>
                   </div>
                 </section>
-                <section className={s.panel} data-steel="graphite">
+                <section className={s.panel} data-steel="silver">
                   <SectionHead
                     number="09"
                     title="The smaller details"

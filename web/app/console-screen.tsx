@@ -16,7 +16,7 @@ import material from "../design-system/material.module.css";
 import { OwnerAuth, type OwnerSession as Session } from "./owner-auth";
 import { api } from "./api";
 import { Modal } from "./console-modal";
-import { SharedCredentialsPanel } from "./shared-credentials-panel";
+import { AccessSettings } from "./access-settings";
 import { EgressPanel } from "./egress-panel";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -33,7 +33,6 @@ import {
   ExternalLink,
   Globe2,
   HardDrive,
-  KeyRound,
   Layers3,
   Loader2,
   LockKeyhole,
@@ -63,7 +62,6 @@ import {
 import {
   PageHeading,
   ResourceStrip,
-  SectionHead,
   StatusLight,
   SteelPanel,
 } from "../design-system/composition";
@@ -81,7 +79,7 @@ const views = {
   },
   activity: {
     title: "Activity",
-    description: "Track fleet operations and review their results.",
+    description: "Review machine operations and SSH activity.",
   },
   settings: {
     title: "Settings",
@@ -90,7 +88,7 @@ const views = {
 };
 
 type Resources = { cpu: number; memory_mib: number; disk_gib: number };
-type VM = {
+export type VM = {
   id: string;
   name: string;
   state: string;
@@ -117,14 +115,14 @@ type Operation = {
   error?: string;
   created_at: string;
 };
-type Key = {
+export type Key = {
   id: string;
   name: string;
   public_key: string;
   fingerprint?: string;
 };
-type Token = { key_id?: string; id: string; name: string; expires: string };
-type Gateway = {
+export type Token = { key_id?: string; id: string; name: string; expires: string };
+export type Gateway = {
   mode: "direct" | "migration" | "tunnel";
   available: boolean;
   authority: string;
@@ -275,15 +273,88 @@ function AppRouteForm({
 }
 
 function Badge({ state }: { state: string }) {
-  const tone = ["running", "succeeded"].includes(state)
+  const tone = ["running", "succeeded", "connected"].includes(state)
     ? "green"
-    : ["pending", "creating", "updating"].includes(state)
+    : ["pending", "creating", "updating", "limit reached", "revoked"].includes(state)
       ? "amber"
-      : ["error", "failed", "missing"].includes(state)
+      : ["error", "failed", "missing", "rejected"].includes(state)
         ? "red"
         : "neutral";
   return <StatusLight state={tone}>{state}</StatusLight>;
 }
+
+const activityFilters = ["All", "Machines", "SSH"] as const;
+const activityTime = new Intl.DateTimeFormat(undefined, {
+  month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
+
+function ActivityHistory({ ops, events, tokens }: {
+  ops: Operation[];
+  events: Gateway["events"];
+  tokens: Token[];
+}) {
+  const [filter, setFilter] = useState<typeof activityFilters[number]>("All");
+  const devices = new Map(tokens.map(token => [token.id, token.name]));
+  // The APIs return records in insertion order. Keep the latest first for ties within a millisecond.
+  const rows = [
+    ...(filter === "SSH" ? [] : ops),
+    ...(filter === "Machines" ? [] : events),
+  ].reverse().map(entry => {
+    const time = "id" in entry ? entry.created_at : entry.time;
+    return { entry, time, timestamp: Date.parse(time) };
+  }).sort((a, b) => b.timestamp - a.timestamp);
+
+  return (
+    <SteelPanel className="activity-history" label="Event history">
+      <header className="fleet-heading">
+        <h2><Layers3 size={16} aria-hidden="true" />Event history</h2>
+        <div className="activity-filters" role="group" aria-label="Filter activity">
+          {activityFilters.map(name => (
+            <button key={name} type="button" aria-pressed={filter === name} onClick={() => setFilter(name)}>
+              {name}
+            </button>
+          ))}
+        </div>
+      </header>
+      {rows.length === 0 ? (
+        <p className="activity-empty" role="status">
+          {filter === "All" ? "No activity yet." : filter === "SSH" ? "No SSH activity yet." : "No machine operations yet."}
+        </p>
+      ) : (
+        <div className="activity-columns" aria-hidden="true">
+          <span>Machine</span><span>Event</span><span>Status</span><span>Time</span>
+        </div>
+      )}
+      {rows.map(({ entry, time, timestamp }) => {
+        const ssh = "event" in entry;
+        const key = ssh ? [time, entry.machine, entry.device, entry.event].join("/") : entry.id;
+        return (
+          <details key={key}>
+            <summary>
+              <strong>{ssh ? entry.machine || "—" : entry.vm}</strong>
+              <span className="activity-event">
+                {ssh ? <Terminal size={14} aria-hidden="true" /> : <Box size={14} aria-hidden="true" />}
+                {ssh ? "SSH" : entry.action}
+              </span>
+              <Badge state={ssh ? entry.event : entry.status} />
+              <time dateTime={time} title={time}>{activityTime.format(timestamp)}</time>
+              <ChevronRight size={14} aria-hidden="true" />
+            </summary>
+            <div className="activity-details">
+              {ssh ? (
+                <span>Device <strong>{devices.get(entry.device) || (entry.device ? "Former device" : "Unknown device")}</strong></span>
+              ) : (
+                <span>Operation ID <code>{entry.id}</code></span>
+              )}
+              {!ssh && entry.error && <span className="activity-error">{entry.error}</span>}
+            </div>
+          </details>
+        );
+      })}
+    </SteelPanel>
+  );
+}
+
 function ResourceFields({
   value,
   onChange,
@@ -605,7 +676,6 @@ function networkPath(name: string) {
 
 export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine" | "device"; claimPage?: boolean }) {
   const appearance = useAppearance();
-  const leadMaterial = appearance.settings.finish === "mixed" ? "silver" : "graphite";
   const fleet = useContext(FleetContext);
   if (!fleet) throw new Error("Console route requires the fleet layout");
   const {
@@ -650,7 +720,6 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
   const [resize, setResize] = useState<VM | null>(null);
   const [deleting, setDeleting] = useState<VM | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [newToken, setNewToken] = useState("");
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
@@ -756,7 +825,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
   if (!session.authenticated || claimPage)
     return (
       <main className="auth-shell">
-        <SteelPanel className="auth-form">
+        <SteelPanel className="auth-form" surface="graphite">
           <header className="auth-header">
             <Link className="brand" href="/machines/" aria-label="One home">
               <LogoMark />
@@ -800,7 +869,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
         Skip to content
       </a>
       <div className="workspace-main">
-        <header className="topbar" data-steel={appearance.settings.finish === "mixed" ? undefined : "graphite"}>
+        <header className="topbar">
           <Link className="brand" href="/machines/" aria-label="One home">
             <LogoMark />
             <span>
@@ -935,7 +1004,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
           )}
           {tab === "machines" && (
             <div className="fleet-layout">
-              <SteelPanel surface={leadMaterial} label="Host capacity" className="host-capacity">
+              <SteelPanel label="Host capacity" className="host-capacity">
                 <div className="plate-heading">
                   <h2>
                     <Cpu size={15} />
@@ -1236,7 +1305,6 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
             <div className="machine-page">
               <SteelPanel
                 className="detail-panel"
-                surface={leadMaterial}
                 label="Machine configuration"
               >
                 <div className="section-heading">
@@ -1389,7 +1457,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
           )}
           {tab === "network" && (
             <>
-              <SteelPanel surface={leadMaterial} className="routing-summary" label="App routing">
+              <SteelPanel className="routing-summary" label="App routing">
                 <div className="fleet-heading">
                   <h2><Globe2 size={16} />App routing</h2>
                   <span className="pill"><ShieldCheck size={14} />
@@ -1407,7 +1475,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                   </div>
                 </dl>
               </SteelPanel>
-              <SteelPanel surface={leadMaterial} className="fleet-panel" label="App routes">
+              <SteelPanel className="fleet-panel" label="App routes">
                 <div className="fleet-heading">
                   <h2><Network size={16} />App routes</h2>
                   <span className="muted small">Bind your app to 0.0.0.0</span>
@@ -1450,7 +1518,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                 ))}
               </SteelPanel>
               {gateway && (
-                <SteelPanel surface={leadMaterial} className="fleet-panel ssh-gateway" label="SSH gateway">
+                <SteelPanel className="fleet-panel ssh-gateway" label="SSH gateway">
                   <div className="fleet-heading">
                     <h2><Terminal size={16} />SSH gateway</h2>
                     <span className="muted small">
@@ -1478,322 +1546,42 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
               )}
             </>
           )}
-          {tab === "activity" && !!gateway?.events.length && (
-            <SteelPanel className="fleet-panel routing-summary" label="SSH activity">
-              <header className="fleet-heading">
-                <h2><Terminal size={16} />SSH activity</h2>
-                <span className="muted small">Recent connections</span>
-              </header>
-              <div className="ssh-history">
-                {[...gateway.events].reverse().map((event, i) => (
-                  <div className="credential-row" key={event.time + i}>
-                    <Terminal size={16} />
-                    <div>
-                      <strong>{event.machine || "SSH"} · {event.event}</strong>
-                      <small>{tokens.find(t => t.id === event.device)?.name || (event.device ? "Former device" : "Unknown device")} · {date(event.time)}</small>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </SteelPanel>
-          )}
           {tab === "activity" && (
-            <SteelPanel className="fleet-panel">
-              <header className="fleet-heading" data-steel={leadMaterial === "silver" ? "silver" : undefined}>
-                <h2><Layers3 size={16} />Operation history</h2>
-                <span className="muted small">Persisted across restarts</span>
-              </header>
-              {!ops.length && (
-                <div className="empty">
-                  <Layers3 size={20} />
-                  <div><h3>No operations yet</h3><p>Machine operations will appear here.</p></div>
-                </div>
-              )}
-              {[...ops].reverse().map((o) => (
-                <div className="activity-row" key={o.id}>
-                  <span className={"activity-icon " + o.status}>
-                    {o.status === "succeeded" ? (
-                      <Check size={17} />
-                    ) : o.status === "failed" ? (
-                      <X size={17} />
-                    ) : (
-                      <Loader2 size={17} className="spin" />
-                    )}
-                  </span>
-                  <div>
-                    <strong>
-                      {o.action[0].toUpperCase() + o.action.slice(1)}{" "}
-                      <span className="mono">{o.vm}</span>
-                    </strong>
-                    <small>{o.error || o.id}</small>
-                  </div>
-                  <Badge state={o.status} />
-                  <time>{date(o.created_at)}</time>
-                </div>
-              ))}
-            </SteelPanel>
+            <ActivityHistory ops={ops} events={gateway?.events ?? []} tokens={tokens} />
           )}
           {tab === "settings" && (
             <div className="settings-grid">
-              <section className={material.foundation} aria-label="Installation and appearance">
-                <div className="installation">
-                  <div className="installation-heading">
-                    <h2><Server size={14} />Installation</h2>
-                    <span>{host?.provider_label.toUpperCase()}</span>
-                  </div>
-                  <MaterialPlate
-                    title={window.location.hostname}
-                    label="ONE /"
-                    detail="DASHBOARD"
-                    left={<>DOMAIN / {host?.domain || "—"}</>}
-                    right={<>PUBLIC IPv4 / {host?.public_ip || "—"}</>}
-                  />
-                  <div className="installation-foot">
-                    <span>License · Apache-2.0</span>
-                    <Link href="/docs/">One documentation <ArrowUpRight size={12} /></Link>
-                  </div>
+              <section className={material.installation} aria-label="Installation and appearance">
+                <div className="installation-heading">
+                  <h2><Server size={14} />Installation</h2>
+                  <span>{host?.provider_label.toUpperCase()}</span>
+                </div>
+                <MaterialPlate
+                  title={window.location.hostname}
+                  label="ONE /"
+                  detail="DASHBOARD"
+                  left={<>DOMAIN / {host?.domain || "—"}</>}
+                  right={<>PUBLIC IPv4 / {host?.public_ip || "—"}</>}
+                />
+                <div className="installation-foot">
+                  <span>License · Apache-2.0</span>
+                  <Link href="/docs/">One documentation <ArrowUpRight size={12} /></Link>
                 </div>
                 <MaterialControls title="Appearance" {...appearance} />
               </section>
               {host?.error && <div className="alert error">{host.error}</div>}
-              <SteelPanel className="fleet-panel" label="SSH access">
-                <SectionHead
-                  number="01"
-                  title="SSH access"
-                  note={`${keys.length} approved ${keys.length === 1 ? "key" : "keys"}`}
-                />
-                <div className="cli-onboarding">
-                  <div>
-                    <h3>Connect this computer</h3>
-                    <p className="muted small">Run this command, then approve the code and public key in your browser. {gateway?.authority
-                      ? <>Return to the terminal to enable hostname SSH, or run <code>one ssh-config install</code> later.</>
-                      : "One creates a local key if needed."}</p>
-                  </div>
-                  <div className="code-copy">
-                    <code>{loginCommand}</code>
-                    <Copy
-                      value={loginCommand}
-                      label="Copy CLI login command"
-                    />
-                  </div>
-                </div>
-                {gateway?.authority && (
-                  <div className="credential-row">
-                    <ShieldCheck size={16} />
-                    <div><strong>Fleet host authority</strong><code>{gateway.authority}</code></div>
-                  </div>
-                )}
-                {!keys.length && (
-                  <p className="section-description">
-                    No approved devices yet.
-                  </p>
-                )}
-                {keys.map((k) => (
-                  <div className="credential-row" key={k.id}>
-                    <KeyRound size={16} />
-                    <div>
-                      <strong>
-                        {k.name}
-                        {gateway?.authority && <small>
-                          {gateway.sessions.filter(s => s.device === k.id).length} active · {tokens.filter(t => t.key_id === k.id && gateway.last[t.id]).map(t => gateway.last[t.id]).sort().reverse().map(date)[0] || "Never connected"}
-                        </small>}
-                      </strong>
-                      <code>
-                        {k.fingerprint || `${k.public_key.slice(0, 42)}…`}
-                      </code>
-                    </div>
-                    <button
-                      className="icon-button danger"
-                      aria-label={"Remove key " + k.name}
-                      onClick={async () => {
-                        try {
-                          await api("/keys/" + k.id, "DELETE");
-                          await load();
-                          setNotice("Key revoked. Updating fleet access.");
-                        } catch (e) {
-                          setError((e as Error).message);
-                        }
-                      }}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                ))}
-                {vms.length > 0 && (
-                  <div className="access-status-list" data-single={vms.length === 1}>
-                    <strong className="field-label">FLEET ACCESS</strong>
-                    {vms.map((vm) => (
-                      <div
-                        className="access-status-row"
-                        key={vm.id}
-                        aria-label={`SSH access for ${vm.name}`}
-                      >
-                        <span className="mono">{vm.name}</span>
-                        <span className="muted small">
-                          {vm.access_status === "error"
-                            ? vm.access_error || "Access needs attention"
-                            : vm.access_status === "pending"
-                              ? vm.state === "stopped"
-                                ? "Updates on next start"
-                                : "Syncing…"
-                              : vm.access_status === "not_configured"
-                                ? "No approved devices"
-                                : "Up to date"}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <p className="section-description key-policy">
-                  Keys apply to every machine. {gateway?.authority ? "Revocation closes active tunnels. Detached processes may continue." : "Revoking a key blocks new connections now or at next start for stopped machines. Existing sessions stay open."}
-                </p>
-                <details className="manual-key">
-                  <summary>Add a public key manually</summary>
-                  <form
-                    className="settings-form key-form"
-                    onSubmit={(e) => {
-                      const form = e.currentTarget;
-                      runForm(e, async (data) => {
-                        await api("/keys", "POST", {
-                          name: data.get("name"),
-                          public_key: data.get("key"),
-                        });
-                        form.reset();
-                        await load();
-                        setNotice("SSH key approved. Updating fleet access.");
-                      });
-                    }}
-                  >
-                    <label>
-                      Key name
-                      <input
-                        name="name"
-                        required
-                        maxLength={100}
-                        placeholder="My laptop"
-                      />
-                    </label>
-                    <label>
-                      Public key
-                      <textarea
-                        name="key"
-                        required
-                        placeholder="ssh-ed25519 AAAA…"
-                        rows={2}
-                      />
-                    </label>
-                    <Button kind="dark" disabled={submitting}>
-                      <Plus size={15} />
-                      Add SSH key
-                    </Button>
-                  </form>
-                </details>
-              </SteelPanel>
-              <SteelPanel className="fleet-panel" label="API tokens">
-                <SectionHead
-                  number="02"
-                  title="API tokens"
-                  note={`${tokens.length} ${tokens.length === 1 ? "token" : "tokens"}`}
-                />
-                <div className="token-setup">
-                  <p>Tokens can manage machines and outbound credentials. Only the owner dashboard can issue tokens or approve SSH keys. Each token appears once. Revocation takes effect immediately.</p>
-                  <form
-                    className="token-form"
-                    onSubmit={(e) => {
-                      const form = e.currentTarget;
-                      runForm(e, async (data) => {
-                        const t = await api<{ token: string }>(
-                          "/tokens",
-                          "POST",
-                          { name: data.get("name") },
-                        );
-                        setNewToken(t.token);
-                        form.reset();
-                        await load();
-                      });
-                    }}
-                  >
-                    <label>
-                      Token name
-                      <input
-                        name="name"
-                        required
-                        maxLength={100}
-                        placeholder="Local CLI"
-                      />
-                    </label>
-                    <Button disabled={submitting}>
-                      <Plus size={15} />
-                      Create token
-                    </Button>
-                  </form>
-                </div>
-                {newToken && (
-                  <div className="token-reveal">
-                    <strong>Copy your token now</strong>
-                    <div className="code-copy">
-                      <code>{newToken}</code>
-                      <Copy value={newToken} />
-                    </div>
-                    <button
-                      className="text-button"
-                      onClick={() => setNewToken("")}
-                    >
-                      I’ve saved it
-                    </button>
-                  </div>
-                )}
-                {tokens.map((t) => (
-                  <div className="credential-row" key={t.id}>
-                    <Terminal size={16} />
-                    <div>
-                      <strong>{t.name}</strong>
-                      <small>Expires {date(t.expires)}</small>
-                    </div>
-                    <button
-                      className="icon-button danger"
-                      aria-label={"Revoke token " + t.name}
-                      onClick={async () => {
-                        try {
-                          await api("/tokens/" + t.id, "DELETE");
-                          await load();
-                        } catch (e) {
-                          setError((e as Error).message);
-                        }
-                      }}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                ))}
-              </SteelPanel>
-              {host && <SharedCredentialsPanel guestGrants={!!host.credential_egress} onNotice={setNotice} />}
-              {session.password_configured && (
-                <SteelPanel className="fleet-panel account-security" label="Account security">
-                  <SectionHead number={host ? "04" : "03"} title="Account security" note="Owner" />
-                  <OwnerAuth session={session} manage onDone={async () => setSession(await api<Session>("/session"))} />
-                  <p className="section-description">Both actions sign out all browsers and revoke CLI and API tokens. Manage SSH keys separately above.</p>
-                  <form className="settings-form account-form" onSubmit={e => {
-                    const button = (e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement;
-                    const change = button?.value !== "logout-all";
-                    const form = e.currentTarget;
-                    void runForm(e, async data => {
-                      await api(change ? "/password" : "/logout-all", "POST", {
-                        current_password: data.get("current_password"),
-                        ...(change ? { new_password: data.get("new_password") } : {}),
-                      });
-                      form.reset();
-                      setNewToken("");
-                      setSession(await api<Session>("/session"));
-                    });
-                  }}>
-                    <label>Current password<input type="password" name="current_password" autoComplete="current-password" required /></label>
-                    <label>New password<input type="password" name="new_password" autoComplete="new-password" minLength={12} /></label>
-                    <Button kind="dark" value="password" disabled={submitting}>Change password</Button>
-                    <Button kind="dark" value="logout-all" formNoValidate disabled={submitting}>Sign out everywhere</Button>
-                  </form>
-                </SteelPanel>
-              )}
+              <AccessSettings
+                keys={keys}
+                tokens={tokens}
+                gateway={gateway}
+                vms={vms}
+                session={session}
+                guestGrants={host ? !!host.credential_egress : undefined}
+                loginCommand={loginCommand}
+                refresh={load}
+                refreshSession={async () => setSession(await api<Session>("/session"))}
+                onNotice={setNotice}
+              />
             </div>
           )}
           <footer className="content-footer">

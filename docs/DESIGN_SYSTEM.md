@@ -1,14 +1,14 @@
-# One design system — v1.0.3
+# One design system — v1.0.4
 
 This is the approved baseline used by the main console and `/design/`. The showroom remains a local place to review future changes; its sliders do not update the console's approved defaults.
 
 ## Source of truth
 
-- `web/design-system/tokens.ts`: version, approved material parameters, and supported appearances.
+- `web/design-system/tokens.ts`: version, approved material parameters, and slider ranges.
 - `web/design-system/tokens.css`: neutral palette, typography families, geometry, material fallbacks, and shared logo sizing.
-- `web/design-system/components.tsx` and `button.module.css`: shared buttons, logo mark, console theme, and appearance selector.
+- `web/design-system/components.tsx` and `button.module.css`: shared buttons, logo mark, and console material settings.
 - `web/design-system/composition.tsx` and `composition.module.css` provide the shared page heading, numbered section heading, steel panel, resource strip, and status light.
-- `web/design-system/material.tsx` and `material.module.css` pair the installation plate with the same finish picker, sliders, and status badge used in the showroom.
+- `web/design-system/material.tsx` and `material.module.css` pair the installation plate with the same sliders, reset action, and status badge used in the showroom.
 - `web/design-system/steel-surface.tsx`: shared procedural material renderer.
 - `web/app/icon.svg`: canonical logo artwork, also used by the application. PNG-backed 16/32/48 px ICO and 180 px Apple touch assets are in `web/public/`.
 
@@ -18,8 +18,8 @@ Use these existing definitions when adding screens. Keep screen layout in the ap
 
 | Area | Baseline |
 |---|---|
-| Default appearance | Silver; Mixed and Graphite remain available |
-| Canvas / chrome | Silver: neutral black `#0F0F0F` canvas with steel chrome; Mixed/Graphite: carbon `#0B0D0F` canvas |
+| Appearance | Mixed throughout the console and showroom |
+| Canvas / chrome | Neutral black `#0F0F0F` canvas and masthead |
 | Neutral accents | Nickel `#777F87`, steel `#BCC3CA`, frost `#EDF0F2` |
 | Font | DM Sans, medium body/labels and semibold headings/actions |
 | Technical text | IBM Plex Mono, weight 500 |
@@ -29,11 +29,11 @@ Use these existing definitions when adding screens. Keep screen layout in the ap
 | Layout | Keep related items close together. Align repeated fields and actions on shared edges, with matching sizes, equal gutters, and balanced outer padding. |
 | Tables | 56 px rows; hover at 4% white and selected state at 7% white |
 | Materials | Roughness 0.48, brush depth 0.8 |
-| Silver surface | Shader base 0.58 + finish lift 0.124 = 0.704, preserving the approved 10% increase over 0.64 |
+| Silver surface | Shader base 0.704, with a 0.09 lift on primary actions |
 | Actions | Lighter steel primary; graphite secondary; muted red destructive action |
 | Status | Restrained green, amber, red, and neutral indicators with text labels |
 
-In Mixed mode, use a carbon masthead and pair a brushed silver summary with graphite controls. Apply this pairing to host capacity, machine configuration, and the installation plate. Keep long lists on graphite. On Network, use the same brushed silver surface for App routing and App routes. In Graphite mode all surfaces are dark. In Silver mode the masthead and panels use silver steel with dark text. The surrounding canvas stays neutral black with light page headings.
+Pair brushed silver panels and dark ink with graphite fields, status badges, and dialogs. Keep the masthead and page headings on the neutral black canvas. Use the same steel brightness for the installation plate, Appearance controls, summaries, and tables.
 
 Keep navigation labels visible on phones. Place the inventory above host details on narrow screens. In Settings, stack the appearance controls immediately below the installation plate.
 
@@ -49,16 +49,16 @@ Keep short edits such as a route change beside the values they affect. Open mult
 
 Steel is evenly lit and static. Do not add cursor highlights, radial spotlights, lighting overlays, or scroll-dependent lighting. Standard button hover and keyboard focus affordances remain.
 
-Use the fleet panel in the showroom as the reference for graphite. On shorter panels, keep the same gradual change in brightness over the first 528 CSS pixels. Fit the bevel to the actual edges of each panel. Use the shared table heading tint so the grain stays visible under column labels.
+Use the fleet panel in the showroom as the reference for brushed silver. Fit the bevel to the actual edges of each panel. Use the shared table heading tint so the grain stays visible under column labels.
 
 A single offscreen WebGL context renders textures into component-owned 2D canvases. These textures move with their elements through browser compositing. Do not reintroduce a fixed canvas that needs to catch up with scrolling. CSS materials are the fallback when WebGL is unavailable; content and controls must remain readable and functional.
 
 Keep text, form controls, tables, and focus handling in HTML. Textures are decorative, hidden from assistive technology, and ignore pointer input. Respect reduced-motion preferences.
 
-Settings saves the finish, roughness, and brush depth in this browser under `one.appearance`, `one.roughness`, and `one.grain`. Reset restores all three defaults. The showroom keeps its own temporary settings. The canonical defaults are frozen in `APPROVED_MATERIAL`.
+Settings saves roughness and brush depth in this browser under `one.roughness` and `one.grain`. Reset restores both defaults. Legacy `one.appearance` values are ignored. The showroom keeps its own temporary settings. The canonical defaults are frozen in `APPROVED_MATERIAL`.
 
 ## Updating the baseline
 
 Review changes in `/design/`, explicitly agree the new baseline, update the shared tokens/components, and increment the design-system version. Avoid local overrides that change material, action hierarchy, typography weight, or control geometry on one screen.
 
-Run the production build and browser suite. Verify VM workflows, all appearances, mobile overflow, the static fallback, pixel stability under pointer movement, synchronous scroll alignment, translucent table hover, and all logo assets. Refresh screenshots for the affected screens.
+Run the production build and browser suite. Verify VM workflows, slider persistence and reset, mobile overflow, the static fallback, pixel stability under pointer movement, synchronous scroll alignment, translucent table hover, and all logo assets. Refresh screenshots for the affected screens.

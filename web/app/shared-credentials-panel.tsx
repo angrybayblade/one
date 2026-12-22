@@ -1,9 +1,9 @@
 "use client";
 
-import { Plus, RotateCw, SquareTerminal, Trash2 } from "lucide-react";
+import { RotateCw, SquareTerminal, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "../design-system/components";
-import { SectionHead, SteelPanel } from "../design-system/composition";
+import { SectionAction, SectionHead, SteelPanel } from "../design-system/composition";
 import { api } from "./api";
 import { Modal } from "./console-modal";
 
@@ -87,9 +87,9 @@ export function SharedCredentialsPanel({ guestGrants, onNotice }: { guestGrants:
   return <SteelPanel className="credentials-panel" label="Shared outbound credentials">
     <div ref={heading}>
       <SectionHead number="03" title="Shared outbound credentials">
-        <Button disabled={!entries} aria-label="Add credential" onClick={() => edit({ action: "create" })}>
-          <Plus size={14} aria-hidden="true" /><span>Add<span className="credential-add-suffix"> credential</span></span>
-        </Button>
+        <SectionAction short="Add" disabled={!entries} onClick={() => edit({ action: "create" })}>
+          Add credential
+        </SectionAction>
       </SectionHead>
     </div>
     {entries?.length === 0 && <p className="section-description">No shared credentials yet.</p>}

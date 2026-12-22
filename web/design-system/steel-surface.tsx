@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { SILVER_FINISH_LIFT } from "./tokens";
+import { SILVER_BASE } from "./tokens";
 
 export type SteelSettings = {
   roughness: number;
   grain: number;
-  finish: "mixed" | "dark" | "silver";
 };
 export type RendererState = "starting" | "webgl" | "fallback";
 
@@ -31,7 +30,6 @@ uniform float silver;
 uniform float radius;
 uniform float reflectionHeight;
 uniform float action;
-uniform float finishLift;
 float hash(float column, float row) {
   return fract(sin(dot(vec2(column, row), vec2(127.1, 31.7))) * 43758.5453);
 }
@@ -56,13 +54,12 @@ void main() {
   float edge = 1. - smoothstep(0., 1., -d);
   float top = 1. - smoothstep(0., 5., local.y);
   float bottom = 1. - smoothstep(0., 4., size.y - local.y);
-  float value = mix(.074, .58, silver) + (action * .09 + finishLift) * silver;
+  float value = mix(.074, ${SILVER_BASE} + action * .09, silver);
   float brushing = mix(.023, .052, roughness);
   value += (brush * brushing + micro * .015) * grain * mix(.68, 1., silver);
   // Fixed satin reflection and a shallow lip, local to each machined part.
   float slope = .5 - local.y / reflectionHeight;
   value += slope * mix(.024, .065, silver);
-  value += action * (1. - silver) * .10;
   value += edge * mix(.025, .05, silver) + top * .04 - bottom * .024;
   vec3 color = vec3(value * .965, value * .99, value * 1.025);
   gl_FragColor = vec4(color, mask);
@@ -155,7 +152,6 @@ export function SteelSurface({
         "radius",
         "reflectionHeight",
         "action",
-        "finishLift",
       ].map((name) => [name, gl.getUniformLocation(program, name)]),
     );
     type Surface = {
@@ -226,9 +222,7 @@ export function SteelSurface({
           rect.left + host.clientLeft + window.scrollX,
           rect.top + host.clientTop + window.scrollY,
         );
-        const silver =
-          (values.finish === "silver" && host.dataset.steel !== "control") ||
-          (values.finish === "mixed" && host.dataset.steel === "silver");
+        const silver = host.dataset.steel === "silver";
         gl.uniform1f(uniforms.silver, silver ? 1 : 0);
         // Short graphite panels show the top of the same satin reflection
         // as the 528px fleet specimen. Only the edge bevel follows the cut.
@@ -237,13 +231,8 @@ export function SteelSurface({
           !silver && host.tagName === "SECTION" ? Math.max(528, cssHeight) : cssHeight,
         );
         gl.uniform1f(
-          uniforms.finishLift,
-          // Silver surface: 0.64 × 1.10 = 0.704 (0.58 base + 0.124 lift).
-          values.finish === "silver" ? SILVER_FINISH_LIFT : 0,
-        );
-        gl.uniform1f(
           uniforms.action,
-          host.tagName === "BUTTON" && host.dataset.steel === "silver" ? 1 : 0,
+          host.tagName === "BUTTON" && silver ? 1 : 0,
         );
         gl.uniform1f(
           uniforms.radius,

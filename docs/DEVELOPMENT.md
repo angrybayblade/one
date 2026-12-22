@@ -75,7 +75,7 @@ Link to a reference topic at the point where the reader needs a decision or prer
 
 ## Design showroom
 
-One's approved design system is **v1.0.3**, shared by the main app and **http://127.0.0.1:7080/design/**. Silver is the default, with Mixed and Graphite selectable under **Settings → Appearance**. Appearance is saved in the browser. The approved system uses themed chrome, evenly lit brushed steel, 32 px controls, stronger typography, subtle row highlights, and component-attached textures with no cursor spotlight. The logo is shared with the SVG/ICO favicon and Apple touch icon.
+One's approved design system is **v1.0.4**, shared by the main app and **http://127.0.0.1:7080/design/**. Mixed is the only appearance. **Settings → Appearance** saves roughness and brush depth in this browser. The approved system uses a neutral black masthead, evenly lit brushed steel, 32 px controls, stronger typography, subtle row highlights, and component-attached textures with no cursor spotlight. The logo is shared with the SVG/ICO favicon and Apple touch icon.
 
 Shared tokens, buttons, theme handling, and the WebGL renderer live in `web/design-system/`. The showroom's material adjustments stay local and do not change the approved console baseline. See the [locked design-system reference](DESIGN_SYSTEM.md) before changing visual conventions.
 

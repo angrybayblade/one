@@ -12,10 +12,8 @@ import { Check, Clipboard } from "lucide-react";
 import { SteelSurface, type RendererState, type SteelSettings } from "./steel-surface";
 import {
   APPROVED_MATERIAL,
-  FINISHES,
   MATERIAL_RANGES,
   DESIGN_SYSTEM_VERSION,
-  type Finish,
 } from "./tokens";
 import s from "./button.module.css";
 
@@ -91,8 +89,6 @@ export function AppDesignSystem({ children }: { children: ReactNode }) {
   useEffect(() => {
     try {
       const saved = { ...APPROVED_MATERIAL };
-      const finish = localStorage.getItem("one.appearance") as Finish;
-      if (FINISHES.includes(finish)) saved.finish = finish;
       for (const { key, min, max } of MATERIAL_RANGES) {
         const value = localStorage.getItem("one." + key);
         if (value !== null && Number(value) >= min && Number(value) <= max) {
@@ -105,7 +101,6 @@ export function AppDesignSystem({ children }: { children: ReactNode }) {
   const choose = (value: SteelSettings) => {
     setSettings(value);
     try {
-      localStorage.setItem("one.appearance", value.finish);
       for (const { key } of MATERIAL_RANGES) {
         localStorage.setItem("one." + key, String(value[key]));
       }
@@ -116,7 +111,7 @@ export function AppDesignSystem({ children }: { children: ReactNode }) {
       <div
         ref={root}
         className="one-system one-app"
-        data-finish={settings.finish}
+        data-finish="mixed"
         data-renderer={renderer}
         data-design-version={DESIGN_SYSTEM_VERSION}
       >
@@ -128,36 +123,5 @@ export function AppDesignSystem({ children }: { children: ReactNode }) {
         {children}
       </div>
     </Theme.Provider>
-  );
-}
-export function FinishPicker({
-  value,
-  onChange,
-  label = "Finish",
-  className = "",
-}: {
-  value: Finish;
-  onChange: (finish: Finish) => void;
-  label?: string;
-  className?: string;
-}) {
-  return (
-    <fieldset className={`${s.finishSwitch} ${className}`}>
-      <legend>{label}</legend>
-      {(["mixed", "dark", "silver"] as const).map((finish) => (
-        <button
-          key={finish}
-          type="button"
-          aria-pressed={value === finish}
-          onClick={() => onChange(finish)}
-        >
-          {finish === "dark"
-            ? "Graphite"
-            : finish === "mixed"
-              ? "Mixed"
-              : "Silver"}
-        </button>
-      ))}
-    </fieldset>
   );
 }

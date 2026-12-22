@@ -10,18 +10,20 @@ export function Modal({
   children,
   close,
   pending = false,
+  dismissible = true,
 }: {
   title: string;
   subtitle?: string;
   children: ReactNode;
   close: () => void;
   pending?: boolean;
+  dismissible?: boolean;
 }) {
   const panel = useRef<HTMLElement>(null);
   const dismiss = useRef(close);
   const working = useRef(pending);
   dismiss.current = close;
-  working.current = pending;
+  working.current = pending || !dismissible;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const background = Array.from(
@@ -83,7 +85,7 @@ export function Modal({
   // Dialogs opened inside panels share the shell's focus boundary and theme.
   const shell = typeof document !== "undefined" && document.querySelector(".app-shell");
   return shell && createPortal(
-    <div className="overlay" onClick={() => !pending && close()}>
+    <div className="overlay" onClick={() => !working.current && close()}>
       <section
         ref={panel}
         tabIndex={-1}
@@ -100,14 +102,14 @@ export function Modal({
             <h2>{title}</h2>
             {subtitle && <p>{subtitle}</p>}
           </div>
-          <button
+          {dismissible && <button
             className="icon-button"
             disabled={pending}
             aria-label="Close dialog"
             onClick={close}
           >
             <X size={19} />
-          </button>
+          </button>}
         </header>
         {children}
       </section>
