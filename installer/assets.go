@@ -25,3 +25,6 @@ var GuestEgress []byte
 
 //go:embed install-macos.sh
 var InstallDarwin []byte
+
+//go:embed update.sh
+var Update []byte

@@ -334,14 +334,19 @@ func releaseBundle(o InstallOptions, platform string) (string, error) {
 }
 
 func validateRelease(platform string, data []byte) error {
+	return validateReleaseReader(platform, bytes.NewReader(data))
+}
+
+func validateReleaseReader(platform string, r io.ReaderAt) error {
 	if platform == "darwin-arm64" {
-		binary, err := macho.NewFile(bytes.NewReader(data))
+		binary, err := macho.NewFile(r)
 		if err != nil || binary.Cpu != macho.CpuArm64 || binary.Type != macho.TypeExec {
 			return errors.New("bundle must contain an Apple silicon executable")
 		}
 		return nil
 	}
-	if len(data) < 20 || !bytes.Equal(data[:4], []byte{0x7f, 'E', 'L', 'F'}) {
+	var data [20]byte
+	if _, err := r.ReadAt(data[:], 0); err != nil || !bytes.Equal(data[:4], []byte{0x7f, 'E', 'L', 'F'}) {
 		return errors.New("bundle must contain a Linux executable")
 	}
 	machine := uint16(data[18]) | uint16(data[19])<<8

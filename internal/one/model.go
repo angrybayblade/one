@@ -19,7 +19,11 @@ import (
 	"metalfleet/provider"
 )
 
-const Version = "0.1.0"
+var Version = "0.1.0"
+
+// RuntimeID identifies the executable before the dashboard hash is injected.
+// Empty for development and legacy builds, where updates restart both services.
+var RuntimeID string
 
 // BuildID is set by the release builder to bind dashboard assets to a release.
 var BuildID = "development"

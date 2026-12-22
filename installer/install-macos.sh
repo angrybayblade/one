@@ -35,6 +35,7 @@ lock="$root/install.lock"
 mkdir "$lock" 2>/dev/null || die "Installation locked. Check for another installer before clearing $lock"
 unlock() { rmdir "$lock" || echo "Could not release $lock" >&2; }
 trap unlock EXIT
+[ ! -e "$root/data/update.hold" ] || die "Interrupted deployment. Run one rollback first."
 trap 'exit 1' HUP INT TERM
 previous=$(readlink "$root/current" || true)
 if [ -n "$previous" ]; then

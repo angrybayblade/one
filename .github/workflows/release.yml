@@ -1,0 +1,123 @@
+name: Publish One release
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    outputs:
+      index: ${{ steps.index.outputs.artifact-id }}
+      assets: ${{ steps.assets.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Validate tag and build bundles
+        env:
+          ONE_RELEASE_VERSION: ${{ github.ref_name }}
+          ONE_BIN_DIR: ${{ runner.temp }}/one-bin
+        run: |
+          [[ "$ONE_RELEASE_VERSION" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+          go test -race ./...
+          go vet ./...
+          make release
+          ONE_TEST_RELEASE_DIR="$PWD/dist" go test ./internal/one -run '^TestReleaseArtifacts$' -count=1
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          npm run typecheck --prefix web
+          (cd web && npx playwright install --with-deps chromium)
+          npm run test:e2e --prefix web
+      - id: index
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: index-${{ github.run_attempt }}
+          path: dist/one-release.json
+          if-no-files-found: error
+      - id: assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: assets-${{ github.run_attempt }}
+          path: |
+            dist/one-*.tar.gz
+            dist/one-cli-*
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      actions: read
+    outputs:
+      signature: ${{ steps.sign.outputs.signature }}
+      digest: ${{ steps.sign.outputs.digest }}
+    steps:
+      # No checkout, repository scripts, caches or third-party actions on this runner.
+      - name: Require approval and retrieve only the release index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INDEX: ${{ needs.build.outputs.index }}
+        run: |
+          set -euo pipefail
+          [[ "$INDEX" =~ ^[0-9]+$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$GITHUB_RUN_ID/approvals" | jq -e 'any(.[]; .state == "approved" and any(.environments[]; .name == "release"))' >/dev/null
+          gh api "$api/artifacts/$INDEX/zip" > index.zip
+          unzip -p index.zip one-release.json | head -c 2097153 > index.json
+          test "$(wc -c < index.json)" -le 2097152
+          jq -se --arg tag "$GITHUB_REF_NAME" 'length == 1 and .[0].version == $tag and (.[0].releases | keys == ["darwin-arm64","linux-amd64","linux-arm64"] and all(.[]; .version == $tag))' index.json >/dev/null
+      - id: sign
+        env:
+          ONE_RELEASE_SIGNING_KEY: ${{ secrets.ONE_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$ONE_RELEASE_SIGNING_KEY" | openssl pkeyutl -sign -rawin -inkey /dev/stdin -in index.json -out signature
+          test "$(wc -c < signature)" -eq 64
+          echo "signature=$(base64 -w0 signature)" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum index.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.index }},${{ needs.build.outputs.assets }}
+          merge-multiple: true
+          path: dist
+      - name: Check signed artifact identities
+        working-directory: dist
+        env:
+          SIGNATURE: ${{ needs.sign.outputs.signature }}
+          DIGEST: ${{ needs.sign.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test "$(sha256sum one-release.json | cut -d ' ' -f1)" = "$DIGEST"
+          printf %s "$SIGNATURE" | base64 -d > one-release.json.sig
+          test "$(wc -c < one-release.json.sig)" -eq 64
+          : > SHA256SUMS
+          for platform in darwin-arm64 linux-amd64 linux-arm64; do
+            test "$(sha256sum "one-$platform.tar.gz" | cut -d ' ' -f1)" = "$(jq -r --arg p "$platform" '.releases[$p].archive' one-release.json)"
+            test "$(gzip -dc "one-cli-$platform.gz" | sha256sum | cut -d ' ' -f1)" = "$(jq -r --arg p "$platform" '.releases[$p].files.one.sha256' one-release.json)"
+            sha256sum "one-$platform.tar.gz" "one-cli-$platform.gz" >> SHA256SUMS
+          done
+      - name: Publish signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            dist/one-{linux-amd64,linux-arm64,darwin-arm64}.tar.gz dist/one-cli-{linux-amd64,linux-arm64,darwin-arm64}.gz \
+            dist/SHA256SUMS dist/one-release.json dist/one-release.json.sig

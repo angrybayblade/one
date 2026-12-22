@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/sys/unix"
 )
 
 type Server struct {
@@ -171,6 +172,27 @@ func newCredential(kind, name, host string, ttl time.Duration, keyID string) (st
 func (s *Server) setCookie(w http.ResponseWriter, name, value string, max int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", Secure: !s.Engine.Config.localGateway(), HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: max})
 }
+
+// Take a shared lock before checking the journal. The updater publishes the
+// journal before acquiring its exclusive lock, so in-flight work must finish
+// and new work cannot enter during the switch. Process exit releases both.
+func (c Config) beginWork() (func(), bool) {
+	if c.DataDir == "" {
+		return func() {}, true
+	}
+	f, err := os.OpenFile(filepath.Join(c.DataDir, "update.work"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, false
+	}
+	if unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB) == nil {
+		if _, err = os.Lstat(filepath.Join(c.DataDir, "update.hold")); errors.Is(err, fs.ErrNotExist) {
+			return func() { f.Close() }, true
+		}
+	}
+	f.Close()
+	return nil, false
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -239,6 +261,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 401, errors.New("authentication required"))
 			return
 		}
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		done, ok := c.beginWork()
+		if !ok {
+			fail(w, http.StatusServiceUnavailable, errors.New("One is updating; retry shortly"))
+			return
+		}
+		defer done()
 	}
 	s.mux.ServeHTTP(w, r)
 }

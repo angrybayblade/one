@@ -213,6 +213,8 @@ one serve [--provider NAME | --demo] [--listen 127.0.0.1:7080 --data .one --asse
           [--dev-ui http://127.0.0.1:3001 [--dev-login]]
 one login --endpoint https://one.example.com [--key PATH] [--no-browser]
           [--skip-ssh-key] [--token-env ONE_TOKEN]
+one update [--host HOST | --config FILE | --self] [--check] [--version X.Y.Z | --bundle DIR [--allow-unsigned]]
+one rollback [--host HOST | --config FILE] [--check]
 one providers [dns]
 one version
 one host status [--json]
@@ -243,7 +245,17 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		return nil
 	}
 	switch args[0] {
+	case "update", "rollback":
+		return updateCLI(ctx, args, out, errOut)
 	case "version", "--version":
+		if len(args) == 2 && args[1] == "--release" {
+			_, err := fmt.Fprintln(out, Version, BuildID, RuntimeID)
+			return err
+		}
+		if len(args) == 2 && args[1] == "--runtime-id" {
+			_, err := fmt.Fprintln(out, RuntimeID)
+			return err
+		}
 		if len(args) == 2 && args[1] == "--deployment-protocol" {
 			_, err := fmt.Fprintln(out, "pool-v1")
 			return err

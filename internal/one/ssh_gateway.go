@@ -128,6 +128,11 @@ func (s *Server) redeem(parent context.Context, control *net.UnixConn) {
 		}
 		return
 	}
+	done, ok := c.beginWork()
+	if !ok {
+		return
+	}
+	defer done()
 	a := s.reserve(g, cancel)
 	if a == nil {
 		s.auditSSH("limit reached", "", g.Device)

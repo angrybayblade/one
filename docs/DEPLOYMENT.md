@@ -159,7 +159,7 @@ sudo cat /etc/one/config.json
 
 For the default Incus runtime, also check `systemctl status incus`. Firecracker and QEMU have per-guest units such as `one-firecracker@dev` and `one-qemu@dev`.
 
-Re-run the original `one up ... --host ... --domain ...` command to retry installation or install a rebuilt release. Existing disk data and matching DNS records are reused. An existing installation with a different domain/IP, unrelated Caddy configuration, or conflicting DNS record is rejected. Installation does not overwrite unrelated DNS records or flush host firewall rules.
+For software releases, use [incremental updates and rollback](UPDATES.md). Re-run the original `one up ... --host ... --domain ...` command to retry installation or apply host configuration changes. Existing disk data and matching DNS records are reused. An existing installation with a different domain/IP, unrelated Caddy configuration, or conflicting DNS record is rejected. Installation does not overwrite unrelated DNS records or flush host firewall rules.
 
 One stores desired state and operation history in `/var/lib/one/one.db`. Running operations are retried after controller restart, and previously running VMs are started after host reboot. Missing instances are marked missing rather than recreated with empty disks. Existing `user.metalfleet.managed=true` Incus VMs are imported with their SSH endpoints preserved and app visibility private. Do not manage the same host concurrently with the legacy local dashboard or external Incus mutations.
 
@@ -167,7 +167,7 @@ Back up the outbound credential encryption key separately from the fleet databas
 
 ### Apply security updates
 
-Build matching workstation and host bundles with `make release` and repeat the original `one up --host` installation with the same domain, host and VM name. Review the displayed workstation key before approving it. Reinstallation updates the controller, host firewall, systemd unit and Caddy configuration. The installer restarts Caddy. For subsequent manual Caddyfile changes, validate the file with `sudo caddy validate --config /etc/caddy/Caddyfile`, then use `sudo systemctl restart caddy`. The admin HTTP endpoint is disabled.
+For security updates that change the firewall, Caddy or service definitions, build matching workstation and host bundles with `make release` and repeat the original `one up --host` installation with the same domain, host and VM name. Review the displayed workstation key before approving it. Reinstallation updates the controller, host firewall, systemd unit and Caddy configuration. The installer restarts Caddy. For subsequent manual Caddyfile changes, validate the file with `sudo caddy validate --config /etc/caddy/Caddyfile`, then use `sudo systemctl restart caddy`. The admin HTTP endpoint is disabled.
 
 In **Settings → Account security**, enter your current password to change it or choose **Sign out everywhere**. Either action revokes all browser and private-app sessions, API tokens, and pending device approvals. You can then sign in again and reapprove the CLI. SSH keys remain authorized until removed in Settings. Removing a key closes its active tunnels and schedules guest allowlist updates. Existing direct connections can remain open.
 

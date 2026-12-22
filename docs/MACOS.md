@@ -40,7 +40,7 @@ one up playground --host personal-mb --provider vz --domain one.personal --publi
 
 One sends `dist/one-darwin-arm64` over SSH, installs into `~/.one-vz` and saves a workstation profile. It asks before registering a workstation SSH key and offers hostname SSH setup. Use `--bundle DIR` for an extracted release elsewhere. No DNS credential or sudo is needed. One installation is supported per logged-in account.
 
-The installer serializes release changes in `~/.one-vz/install.lock`. An interrupted install can leave this directory behind. Confirm no installer is running before removing an empty lock directory with `rmdir ~/.one-vz/install.lock`. A normal failure attempts to restore all previous launch agents. Check `~/.one-vz/org.one.vz.*.log` and the installer output if any agent fails to recover. New spare creation waits for the HTTPS listener, the SSH gateway and broker, and bootstrap to succeed.
+The installer serializes release changes in `~/.one-vz/install.lock`. For an interrupted incremental update follow [recovery instructions](UPDATES.md#activation-and-recovery). A full install can leave an empty lock directory behind. Confirm no installer is running before removing an empty lock directory with `rmdir ~/.one-vz/install.lock`. A normal failure attempts to restore all previous launch agents. Check `~/.one-vz/org.one.vz.*.log` and the installer output if any agent fails to recover. New spare creation waits for the HTTPS listener, the SSH gateway and broker, and bootstrap to succeed.
 
 Port 443 uses a user launchd socket on the chosen IPv4 address, forwarding to Caddy on `127.0.0.1:19443`. Connections on this path share a loopback source for rate limiting and logs. A high port such as `--https-port 8443` lets Caddy bind directly to the chosen IP and retain client addresses. The controller listens on `127.0.0.1:17081`. Caddy uses the gateway’s private Unix socket for the SSH tunnel. Do not expose the internal listeners.
 
@@ -72,7 +72,7 @@ Other workstations can run `one login --endpoint https://one.personal` after con
 
 ## Operations
 
-- Rerun `one up playground --config fleet.json` with the same endpoint to upgrade. The installer checks the running HTTPS service and restores the prior release if startup fails. Back up `~/.one-vz` privately with guests stopped and the controller offline before upgrading. The directory includes private keys and sparse disks.
+- Use [incremental updates and rollback](UPDATES.md) for routine software releases. Rerun `one up playground --config fleet.json` with the same endpoint for installer changes. Back up `~/.one-vz` privately with guests stopped and the controller offline before upgrading. The directory includes private keys and sparse disks.
 - After login, One reconciles guests whose desired state is running. If the VPN came up late, check the listeners and rerun deployment once the IP is present.
 - Inspect `~/.one-vz/org.one.vz.*.log`, `~/.one-vz/data/lima/last-error.log` and `LIMA_HOME="$HOME/.one-vz/data/lima" limactl list`. Keep Lima configuration and diagnostics private. They may contain provisioning secrets.
 - If the initial owner link expires, run `~/.one-vz/current/one claim --config ~/.one-vz/current/config.json` on the Mac. This retires any earlier unused link.

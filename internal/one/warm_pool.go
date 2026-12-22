@@ -332,8 +332,18 @@ func (e *Engine) refill(ctx context.Context) {
 		return
 	}
 	for ctx.Err() == nil {
+		done, ok := e.Config.beginWork()
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+				continue
+			}
+		}
 		m, discard, err := e.nextSpare(ctx)
 		if errors.Is(err, errPlanChanged) {
+			done()
 			continue
 		}
 		if err == nil && m.ID != "" {
@@ -346,9 +356,11 @@ func (e *Engine) refill(ctx context.Context) {
 			cancel()
 		}
 		if ctx.Err() != nil {
+			done()
 			return
 		}
 		e.finishSpare(m, discard, err)
+		done()
 		if m.ID != "" {
 			continue
 		}

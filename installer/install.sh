@@ -17,6 +17,10 @@ if [ ! -e /etc/one/installer-owned ]; then
     [ ! -e /etc/systemd/system/one.service ] || fail 'Unowned one.service already exists.'
     [ ! -e /etc/caddy/Caddyfile ] || fail 'Existing Caddy configuration left unchanged.'
 fi
+mkdir -p /opt/one
+mkdir /opt/one/install.lock || fail "Another One installation or update holds the deployment lock"
+trap 'rmdir /opt/one/install.lock' EXIT
+[ ! -e /var/lib/one/update.hold ] || fail "Interrupted deployment. Run one rollback first."
 stage verify-bundle
 sha256sum -c SHA256SUMS
 [ "$(./one version --deployment-protocol)" = pool-v1 ] || fail 'Incompatible controller bundle. Rebuild with make release.'
