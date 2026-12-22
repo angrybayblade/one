@@ -578,6 +578,15 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	if !validName(name) {
 		return errors.New("supply a valid VM name")
 	}
+	// An enrolled tunnel profile can go straight to the signed challenge.
+	// It checks the live VM, name, device and SSH readiness on the controller.
+	if cmd == "ssh" && p.Authority != "" && p.Identity != "" && os.Getenv("ONE_ENDPOINT") == "" {
+		fleet, err := profileFleet(p)
+		if err != nil {
+			return err
+		}
+		return fleet.runSSH(ctx, p, name, sshArgs, out, errOut)
+	}
 	path := "/vms/" + name
 	if cmd == "show" || cmd == "ssh" || cmd == "open" {
 		var v VM
@@ -605,6 +614,9 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 			}
 			return openBrowser(v.URL)
 		}
+		if v.SSHMode == "tunnel" || v.SSHMode == "migration" {
+			return runFleetSSH(ctx, p, v, sshArgs, out, errOut)
+		}
 		var host struct {
 			Demo     bool   `json:"demo"`
 			PublicIP string `json:"public_ip"`
@@ -614,9 +626,6 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		}
 		if host.Demo {
 			return errors.New("the demo simulates guest SSH; connect your CLI to an installed host to open a shell")
-		}
-		if v.SSHMode == "tunnel" || v.SSHMode == "migration" {
-			return runFleetSSH(ctx, p, v, sshArgs, out, errOut)
 		}
 		if v.SSHHost == "" {
 			v.SSHHost = host.PublicIP // older controllers used a shared SSH host

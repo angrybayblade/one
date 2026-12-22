@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -234,6 +236,11 @@ func (f fleetFiles) configure(p Profile, include bool) error {
 	if err != nil {
 		return err
 	}
+	// one ssh has already checked the installed OpenSSH version and CA.
+	// Reuse only the exact managed files for this device and executable.
+	if !include && matchesSSHFile(f.base+".conf", []byte(conf)) && matchesSSHFile(f.base+".json", data) {
+		return nil
+	}
 	if err = atomicSSH(f.base+".json", data); err != nil {
 		return err
 	}
@@ -248,6 +255,15 @@ func (f fleetFiles) configure(p Profile, include bool) error {
 	}
 	return nil
 }
+func matchesSSHFile(path string, want []byte) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() != int64(len(want)) {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(raw, want)
+}
+
 func (f fleetFiles) conflicts(raw string) error {
 	wildcard := true
 	for _, line := range strings.Split(strings.ToLower(raw), "\n") {
@@ -450,6 +466,55 @@ func signSSH(key ssh.Signer, data []byte) ([]byte, error) {
 	return ssh.Marshal(sig), nil
 }
 
+// Overlap only TCP and TLS with the signed challenge. The WebSocket upgrade
+// still waits for the ticket, the redemption proof and the revocation file.
+// The caller owns ctx and cancels it on every early return.
+func prepareGateway(ctx context.Context, endpoint string, d *websocket.Dialer) *websocket.Dialer {
+	if d.Proxy != nil || d.NetDial != nil || d.NetDialContext != nil || d.NetDialTLSContext != nil {
+		return d
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return d
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	address := net.JoinHostPort(u.Hostname(), port)
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	ready := make(chan result)
+	tlsDialer := tls.Dialer{Config: d.TLSClientConfig}
+	go func() {
+		conn, err := tlsDialer.DialContext(ctx, "tcp", address)
+		select {
+		case ready <- result{conn, err}:
+		case <-ctx.Done():
+			if conn != nil {
+				conn.Close()
+			}
+		}
+	}()
+	prepared := *d
+	prepared.NetDialTLSContext = func(job context.Context, network, addr string) (net.Conn, error) {
+		if addr != address {
+			return nil, errors.New("unexpected SSH gateway address")
+		}
+		select {
+		case r := <-ready:
+			return r.conn, r.err
+		case <-job.Done():
+			return nil, job.Err()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return &prepared
+}
+
 func sshProxy(ctx context.Context, host string, out io.Writer) error {
 	return proxyConnection(ctx, host, out, nil, &websocket.Dialer{HandshakeTimeout: 10 * time.Second})
 }
@@ -487,6 +552,17 @@ func proxyConnection(ctx context.Context, host string, out io.Writer, client *ht
 	defer release()
 	job, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	// Reuse the same profile-scoped TLS transport for both API requests.
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+		if err = p.secureClient(client); err != nil {
+			return err
+		}
+		if p.TLSRoot != "" {
+			defer client.CloseIdleConnections()
+		}
+	}
+	dialer = prepareGateway(job, p.Endpoint, dialer)
 	a := APIClient{Profile: p, Client: client}
 	var q sshQuestion
 	if err = a.Call(job, "POST", "/ssh/challenge", map[string]string{"host": host}, &q); err != nil {
@@ -541,19 +617,26 @@ func runFleetSSH(ctx context.Context, p Profile, v VM, args []string, out, errOu
 	if err != nil {
 		return err
 	}
-	if !validName(v.Name) || v.SSHDestination != v.Name+"."+f.domain {
+	if v.SSHDestination != v.Name+"."+f.domain {
+		return errSSH
+	}
+	return f.runSSH(ctx, p, v.Name, args, out, errOut)
+}
+
+func (f fleetFiles) runSSH(ctx context.Context, p Profile, name string, args []string, out, errOut io.Writer) error {
+	if !validName(name) {
 		return errSSH
 	}
 	if p.Authority == "" {
 		return errors.New("enroll this device with one login or run one ssh-config install")
 	}
-	if err = f.pin(p.Authority, false); err != nil {
+	if err := f.pin(p.Authority, false); err != nil {
 		return err
 	}
-	if err = f.configure(p, false); err != nil {
+	if err := f.configure(p, false); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "ssh", append([]string{"-F", f.base + ".conf", v.SSHDestination}, args...)...)
+	cmd := exec.CommandContext(ctx, "ssh", append([]string{"-F", f.base + ".conf", name + "." + f.domain}, args...)...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = out
 	cmd.Stderr = errOut

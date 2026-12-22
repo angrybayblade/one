@@ -11,11 +11,13 @@ import (
 	"metalfleet/provider"
 )
 
+type guestSSHDial func(context.Context, provider.Machine) (net.Conn, error)
+
 // Some runtimes give each VM an isolated network namespace. Both routes
 // must reach the same immutable machine, even when a NAT address is reused.
 // The SSH broker passes the returned TCP socket to a separate process.
 type privateGuestDialer interface {
-	dialSSH(context.Context, provider.Machine) (net.Conn, error)
+	sshInventory(context.Context) ([]provider.Instance, guestSSHDial, error)
 	dialApp(context.Context, provider.Machine, int) (net.Conn, error)
 }
 

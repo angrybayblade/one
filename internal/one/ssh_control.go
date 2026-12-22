@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"metalfleet/provider"
 )
 
 type SSHLimits struct {
@@ -382,7 +383,17 @@ func (s *Server) reserve(g sshGrant, cancel context.CancelFunc) *sshSession {
 func (s *Server) dialSSH(ctx context.Context, a *sshSession) (net.Conn, error) {
 	e := s.Engine
 	g := a.grant
-	items, err := e.inventory(ctx)
+	var items []provider.Instance
+	var dial guestSSHDial
+	var err error
+	if d, ok := e.Backend.(privateGuestDialer); ok {
+		items, dial, err = d.sshInventory(ctx)
+		if dial == nil {
+			return nil, errSSH
+		}
+	} else {
+		items, err = e.inventory(ctx)
+	}
 	if err != nil {
 		return nil, errSSH
 	}
@@ -401,8 +412,8 @@ func (s *Server) dialSSH(ctx context.Context, a *sshSession) (net.Conn, error) {
 		return nil, errSSH
 	}
 	var conn net.Conn
-	if d, ok := e.Backend.(privateGuestDialer); ok {
-		conn, err = d.dialSSH(ctx, v.machine())
+	if dial != nil {
+		conn, err = dial(ctx, v.machine())
 	} else {
 		conn, err = s.ssh.dial(ctx, "tcp4", net.JoinHostPort(g.ip, "22"))
 	}

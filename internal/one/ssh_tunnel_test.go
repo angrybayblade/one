@@ -955,3 +955,121 @@ func TestSSHTunnelRejectsBrowser(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayPreparation(t *testing.T) {
+	// See TCP acceptance before requesting the upgrade, and verify that
+	// cancelling a challenge releases even an unused connection.
+	opened, closed := make(chan struct{}, 4), make(chan struct{}, 4)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("missing upgrade headers")
+		}
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		c.Close()
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			opened <- struct{}{}
+		case http.StateClosed:
+			closed <- struct{}{}
+		}
+	}
+	server.StartTLS()
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	d := &websocket.Dialer{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	wait := func(c chan struct{}) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-time.After(3 * time.Second):
+			t.Fatal("gateway connection timed out")
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	prepared := prepareGateway(ctx, server.URL, d)
+	wait(opened)
+	if d.NetDialTLSContext != nil || prepared.NetDialTLSContext == nil {
+		t.Fatal("expected a connection-specific dialer")
+	}
+	cancel()
+	wait(closed)
+	job, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	prepared = prepareGateway(job, server.URL, d)
+	wait(opened)
+	addr := "wss" + strings.TrimPrefix(server.URL, "https")
+	ws, _, err := prepared.DialContext(job, addr, http.Header{"Authorization": {"Bearer test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.Close()
+	if len(opened) != 0 {
+		t.Fatal("unexpected second connection")
+	}
+	if _, err = prepareGateway(job, server.URL, &websocket.Dialer{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}).NetDialTLSContext(job, "tcp", server.Listener.Addr().String()); err == nil {
+		t.Fatal("accepted an untrusted gateway")
+	}
+	if prepareGateway(job, "http://127.0.0.1:7080", d) != d {
+		t.Fatal("local HTTP should use the original dialer")
+	}
+}
+
+func TestEnrolledSSHUsesChallengeInsteadOfDiscovery(t *testing.T) {
+	_, _, p := tunnelFixture(t)
+	t.Setenv("ONE_PROFILE", filepath.Join(t.TempDir(), "profile"))
+	t.Setenv("ONE_ENDPOINT", "")
+	t.Setenv("ONE_TOKEN", "")
+	if err := saveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	f, err := profileFleet(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.pin(p.Authority, true); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err = os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\ncase \"$1\" in -V) echo OpenSSH_9.9 ;; -G) exit 0 ;; -F) echo \"$3\" ;; *) exit 1 ;; esac\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = loginTransport(func(r *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("unexpected discovery request to %s", r.URL.Path)
+	})
+	run := func() {
+		var out bytes.Buffer
+		if err := RunCLI(t.Context(), []string{"ssh", "playground"}, &out, io.Discard); err != nil || strings.TrimSpace(out.String()) != "playground.example.com" {
+			t.Fatal(err, out.String())
+		}
+	}
+	run()
+	before, err := os.Stat(f.base + ".conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if after, err := os.Stat(f.base + ".conf"); err != nil || !os.SameFile(before, after) {
+		t.Fatal("unchanged config rewritten", err)
+	}
+	p.Token = "replacement"
+	if err = saveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	raw, err := os.ReadFile(f.base + ".json")
+	var saved Profile
+	if err != nil || json.Unmarshal(raw, &saved) != nil || saved != p {
+		t.Fatal("stale SSH profile reused", err)
+	}
+}

@@ -143,7 +143,11 @@ func testVZLifecycle(t *testing.T, warm bool) {
 	}
 	check := func() {
 		t.Helper()
-		raw, err := d.dialSSH(ctx, v.machine())
+		_, dial, err := d.sshInventory(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := dial(ctx, v.machine())
 		if err != nil {
 			t.Fatal(err)
 		}

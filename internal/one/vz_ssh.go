@@ -26,14 +26,24 @@ func (i *vzInfo) dial(ctx context.Context) (net.Conn, error) {
 	return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp4", net.JoinHostPort(i.SSHAddress, strconv.Itoa(i.SSHLocalPort)))
 }
 
-// The tunnel passes the original TCP socket to the gateway. The workstation
-// verifies the signed host certificate before authenticating as fleet.
-func (d *vzDriver) dialSSH(ctx context.Context, m provider.Machine) (net.Conn, error) {
-	i, err := d.lookup(ctx, m)
+// Each redemption gets one fresh Lima snapshot for both the broker's
+// inventory checks and the socket lookup. Never cache ports across sessions.
+func (d *vzDriver) sshInventory(ctx context.Context) ([]provider.Instance, guestSSHDial, error) {
+	items, err := d.list(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return i.dial(ctx)
+	instances, err := d.inventoryFrom(items)
+	if err != nil {
+		return nil, nil, err
+	}
+	return instances, func(ctx context.Context, m provider.Machine) (net.Conn, error) {
+		i, err := d.lookupIn(items, m)
+		if err != nil {
+			return nil, err
+		}
+		return i.dial(ctx)
+	}, nil
 }
 
 func vzProof(secret, key, proof string) bool {

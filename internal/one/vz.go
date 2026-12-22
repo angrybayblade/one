@@ -188,6 +188,10 @@ func (d *vzDriver) Inventory(ctx context.Context) ([]provider.Instance, error) {
 	if err != nil {
 		return nil, err
 	}
+	return d.inventoryFrom(items)
+}
+
+func (d *vzDriver) inventoryFrom(items []vzInfo) ([]provider.Instance, error) {
 	var out []provider.Instance
 	for _, i := range items {
 		if i.Config.Param["oneID"] == "" {
@@ -212,6 +216,12 @@ func (d *vzDriver) lookup(ctx context.Context, m provider.Machine) (*vzInfo, err
 	items, err := d.list(ctx)
 	if err != nil {
 		return nil, err
+	}
+	return d.lookupIn(items, m)
+}
+func (d *vzDriver) lookupIn(items []vzInfo, m provider.Machine) (*vzInfo, error) {
+	if !validVZMachine(m) {
+		return nil, errors.New("invalid VZ machine")
 	}
 	for _, i := range items {
 		if i.Name != poolName(m.ID) {
