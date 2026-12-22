@@ -382,7 +382,7 @@ func (s *Server) reserve(g sshGrant, cancel context.CancelFunc) *sshSession {
 func (s *Server) dialSSH(ctx context.Context, a *sshSession) (net.Conn, error) {
 	e := s.Engine
 	g := a.grant
-	items, err := e.Backend.Inventory(ctx)
+	items, err := e.inventory(ctx)
 	if err != nil {
 		return nil, errSSH
 	}
@@ -400,7 +400,12 @@ func (s *Server) dialSSH(ctx context.Context, a *sshSession) (net.Conn, error) {
 	if !found || e.Store.Get("vm", a.Machine, &v) != nil || !e.hostCurrent(v, 0) || !s.live(g) {
 		return nil, errSSH
 	}
-	conn, err := s.ssh.dial(ctx, "tcp4", net.JoinHostPort(g.ip, "22"))
+	var conn net.Conn
+	if d, ok := e.Backend.(privateGuestDialer); ok {
+		conn, err = d.dialSSH(ctx, v.machine())
+	} else {
+		conn, err = s.ssh.dial(ctx, "tcp4", net.JoinHostPort(g.ip, "22"))
+	}
 	if err != nil {
 		return nil, errSSH
 	}

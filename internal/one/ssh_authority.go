@@ -130,6 +130,9 @@ func (e *Engine) syncSSH(ctx context.Context, v VM, keys []string, boot bool) er
 	if err != nil {
 		return err
 	}
+	return e.enrollHost(v, raw, func(cert string) error { return d.InstallCertificate(ctx, v.machine(), cert) })
+}
+func (e *Engine) enrollHost(v VM, raw string, install func(string) error) error {
 	key, err := normalizeKey(raw)
 	if err != nil {
 		return err
@@ -167,7 +170,7 @@ func (e *Engine) syncSSH(ctx context.Context, v VM, keys []string, boot bool) er
 	if err = e.Store.Put("ssh-host", v.ID, rec); err != nil {
 		return err
 	}
-	if err = d.InstallCertificate(ctx, v.machine(), string(ssh.MarshalAuthorizedKey(cert))); err != nil {
+	if err = install(string(ssh.MarshalAuthorizedKey(cert))); err != nil {
 		return err
 	}
 	rec.Expires = expires

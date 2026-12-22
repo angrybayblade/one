@@ -1,11 +1,13 @@
 package one
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
+	"time"
 
 	"metalfleet/installer"
 	"metalfleet/provider"
@@ -18,10 +20,15 @@ type providerDefinition struct {
 	DocsURL           string
 	Resize            provider.ResizeMode
 	Open              func(Config, *Store) (provider.Driver, error)
-	Prepare, Firewall []byte // remote host setup hooks; nil Prepare means local-only
+	Deploy            func(context.Context, InstallOptions, *Config, providerDefinition, io.Writer) (hostDeployment, error)
+	Prepare, Firewall []byte // Linux host setup hooks
 }
 
 var providers = map[string]providerDefinition{
+	"vz": {
+		Label: "Apple Virtualization / Lima", DocsURL: "https://lima-vm.io/docs/config/vmtype/vz/",
+		Resize: provider.ResizeStopped, Open: openVZ, Deploy: prepareDarwin,
+	},
 	"incus": {
 		Label: "Incus / KVM", DocsURL: "https://linuxcontainers.org/incus/docs/main/",
 		Resize: provider.ResizeStopped,
@@ -59,6 +66,25 @@ func (c *Config) selectProvider() (providerDefinition, error) {
 	if c.Demo && name != "demo" {
 		return driver, errors.New("demo mode requires the demo provider")
 	}
+	if p := c.WarmPool; p != nil {
+		limit := 99
+		switch name {
+		case "vz":
+			limit = 254
+		case "incus", "firecracker", "qemu":
+		default:
+			return driver, errors.New("warm_pool requires a bundled VM provider")
+		}
+		if p.Size < 0 || p.Size > limit {
+			return driver, fmt.Errorf("warm_pool size must be between 0 and %d", limit)
+		}
+		if p.Resources == (Resources{}) {
+			p.Resources = Resources{CPU: 1, Memory: 1024, Disk: 10}
+		}
+		if err := p.Resources.Validate(); err != nil {
+			return driver, fmt.Errorf("warm_pool: %w", err)
+		}
+	}
 	c.Provider, c.Demo = name, name == "demo"
 	return driver, nil
 }
@@ -89,6 +115,16 @@ func openEngine(c Config) (*Engine, error) {
 		store.Close()
 		return nil, err
 	}
+	if c.WarmPool != nil && c.WarmPool.Size > 0 {
+		if check, ok := driver.(interface{ CheckWarmPool(context.Context) error }); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := check.CheckWarmPool(ctx); err != nil {
+				store.Close()
+				return nil, err
+			}
+		}
+	}
 	engine := NewEngine(c, store, driver)
 	engine.definition = def
 	if err = engine.initSSH(); err != nil {
@@ -106,7 +142,7 @@ func listProviders(out io.Writer) error {
 	for _, name := range slices.Sorted(maps.Keys(all)) {
 		def := all[name]
 		mode := "host install"
-		if def.Prepare == nil {
+		if def.Prepare == nil && def.Deploy == nil {
 			mode = "local only"
 		}
 		fmt.Fprintf(out, "%s\t%s\t%s\n", name, def.Label, mode)

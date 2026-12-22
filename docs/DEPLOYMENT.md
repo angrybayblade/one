@@ -1,6 +1,46 @@
 # Deploy One on a Linux host
 
+For Apple silicon servers, follow the [macOS installation guide](MACOS.md).
+
 One installs the controller and one VM runtime on a server you already operate. All machines in that fleet share the server’s public IPv4. Compute hosting and DNS hosting can come from different providers.
+
+## Deployment configuration
+
+Use `one up NAME --config fleet.json` to install a host and create or resume a VM. The same command works for Linux and [Apple silicon](MACOS.md). Use the host settings only for installation and upgrades. Once you have a profile, run `one up NAME` to create another VM.
+
+```json
+{
+  "host": "root@203.0.113.10",
+  "domain": "vm.example.com",
+  "provider": "incus",
+  "dns_provider": "cloudflare"
+}
+```
+
+The file accepts `host`, `domain`, `provider`, `public_ip`, `dns_provider`, `https_port`, `ssh_mode` and `bundle`. The bundled VM providers also accept [`warm_pool`](#faster-vm-creation) in the deployment file. Equivalent flags override the file. Use `--dns` for `dns_provider`. Supply `public_ip` when your SSH alias differs from the address clients use. It can be a private IPv4 on an internal network. HTTPS defaults to port 443. The `vz` provider also accepts 1024–65535 and uses existing DNS records with the dashboard at the domain apex. Linux hosts use `one.<domain>`. Supply VM size, key selection and consent on the command line. Keep credentials out of this file.
+
+## Faster VM creation
+
+Firecracker, QEMU, Incus and Apple Virtualization support an optional pool of prebooted guests. The pool is disabled by default for server deployments. To keep one guest ready for a default-sized request, add `"warm_pool": {"size": 1}` to `fleet.json` and deploy with the same `one up NAME --config fleet.json` command. For a different size, specify all three resource values.
+
+```json
+{
+  "size": 1,
+  "resources": { "cpu": 2, "memory_mib": 2048, "disk_gib": 20 }
+}
+```
+
+The object above is the value of `warm_pool`. With `resources` omitted, each spare reserves 1 vCPU, 1024 MiB of memory and 10 GiB of disk. The pool consumes host capacity while idle. One starts spares in the background, including after an upgrade. A request uses a spare only when its resources match exactly and the guest is ready. Other requests follow the regular boot path, subject to available capacity.
+
+Run `one host status --json` and check `capacity.warm_pool.ready` before a demo. `total` includes guests still being prepared. `last_error` reports refill failures. A successful `one create NAME --json` includes `"warm": true` when it claimed a spare. The operation timestamps exclude the time spent preparing the spare and the client’s network requests.
+
+Each spare has a fresh disk and host key. It stays out of `one list` and has no fleet keys until assignment. One installs the requested hostname, welcome page, current authorized keys and, for SSH over HTTPS, a host certificate before reporting success. Assigned disks never return to the pool. Removing `warm_pool` or setting `size` to zero on the next deployment removes only unassigned guests. The first reservation pins the fleet to controllers supporting the `pool-v1` deployment protocol. This persists when refill is disabled. Rebuild the workstation and server bundles together with `make release`. Roll back only to a release that prints `pool-v1` for `one version --deployment-protocol`. Older controllers cannot safely interpret the mapping between a VM and its disk.
+
+The controller reserves names matching `vm-` followed by 16 lowercase hexadecimal digits. It checks unclaimed Linux guests against provider inventory and retries failed preparations independently. After three failed attempts it retires the unclaimed guest. Its reservation stays charged until the provider confirms deletion. A failed activation of an assigned guest keeps its disk. Fix the reported problem and run `one start NAME` to retry.
+
+If an earlier downgrade listed internal names, restart with a compatible build. Reconciliation archives a duplicate only when the runtime name and ID match a pooled disk and the database confirms a separate assignment or spare. Verify `one list` and `one host status --json` before resuming creates. Avoid deleting internal names to repair inventory.
+
+On Linux, deploy the controller and bundled driver together. One keeps a stable internal name for the systemd unit or Incus instance so an assignment needs no runtime rename or restart. Use the requested name with `one ssh`, `one show` and the dashboard. The pool shares the same network and capacity limits as ordinary VMs.
 
 ## Host compatibility
 
@@ -35,7 +75,7 @@ export PATH="$HOME/.local/bin:$PATH"
 one version
 ```
 
-You should see the CLI version. The `dist/` directory contains Linux release bundles for both supported architectures. Keep this terminal in the checkout for the remaining steps.
+You should see the CLI version. The `dist/` directory contains Linux amd64, Linux arm64 and macOS arm64 release bundles. Keep this terminal in the checkout for the remaining steps.
 
 ## Authorize DNS changes in Cloudflare
 

@@ -33,6 +33,8 @@ case "$1" in
     boot) boot ;;
     prepare)
         case "${4:-}" in 0|1) ;; *) exit 2 ;; esac
+        pool=${ONE_DEV_WARM_POOL_SIZE:-1}
+        case "$pool" in [0-9]|[1-9][0-9]) ;; *) echo 'ONE_DEV_WARM_POOL_SIZE must be 0–99.' >&2; exit 2 ;; esac
         boot
         remote 'sudo test -c /dev/kvm && sudo test -c /dev/net/tun'
         arch=$(remote 'uname -m')
@@ -49,8 +51,8 @@ case "$1" in
         fi
         COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist/one-dev-linux installer/linuxvm/driver.py installer/egress-guest.py installer/setup-firewall.sh installer/ssh-gateway.sh scripts/dev-firecracker-host.sh |
             remote 'sudo tar --touch -xf - -C /var/lib/one-dev/stage'
-        # shellcheck disable=SC2029 # All three arguments are validated above.
-        remote "sudo sh /var/lib/one-dev/stage/scripts/dev-firecracker-host.sh $2 $3 $4"
+        # shellcheck disable=SC2029 # All four arguments are validated above.
+        remote "sudo sh /var/lib/one-dev/stage/scripts/dev-firecracker-host.sh $2 $3 $4 $pool"
         ;;
     tunnel)
         exec ssh -NT -F "$ssh_config" -S none -o ControlMaster=no -o ForwardAgent=no -o ExitOnForwardFailure=yes \

@@ -31,13 +31,14 @@ if ! cmp -s dist/one-dev-linux "$binary"; then
     install -m 0755 dist/one-dev-linux "$binary.next"
     mv "$binary.next" "$binary"
 fi
-mode=$(python3 - "$port" <<'PY'
+mode=$(python3 - "$port" "$4" <<'PY'
 import json, pathlib, subprocess, sys
 route = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "get", "1.1.1.1"]))[0]
 if route["dev"] != "labwan":
     sys.exit("The development host needs labwan as its preferred IPv4 route for workstation SSH.")
 config = dict(provider="firecracker", domain="localhost", public_ip=route["prefsrc"],
               listen="127.0.0.1:" + sys.argv[1], data_dir="/var/lib/one-dev/fleet",
+              warm_pool=dict(size=int(sys.argv[2])),
               reserve=dict(cpu=1, memory_mib=1024, disk_gib=4))
 path = pathlib.Path("/etc/one/config.json")
 if path.exists():

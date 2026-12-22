@@ -197,7 +197,7 @@ func (b *Incus) Inventory(ctx context.Context) ([]provider.Instance, error) {
 			port = 0
 		}
 		out = append(out, provider.Instance{Machine: provider.Machine{
-			ID: x.Config["user.one.id"], Name: x.Name, Resources: Resources{CPU: cpu, Memory: mem, Disk: disk},
+			Pooled: x.Config["user.one.pool"] == "true", ID: x.Config["user.one.id"], Name: x.Name, Resources: Resources{CPU: cpu, Memory: mem, Disk: disk},
 			Network: provider.Network{SSHHost: sshHost, SSHPort: port, IP: x.Devices["eth0"]["ipv4.address"]},
 		}, State: strings.ToLower(x.Status), AccessPending: strings.EqualFold(x.Status, "running") && (b.Private != (x.Devices["fleet-ssh"] == nil))})
 	}
@@ -242,6 +242,9 @@ func (b *Incus) apply(ctx context.Context, change provider.Change) error {
 			existing = &inventory[i]
 		}
 	}
+	if existing != nil && (existing.Pooled != v.Pooled || (v.Pooled && (existing.ID != v.ID || existing.IP != v.IP || (action == provider.Create && existing.Resources != v.Resources)))) {
+		return errors.New("Incus pool identity mismatch")
+	}
 	if existing != nil && ((existing.ID != "" && existing.ID != v.ID) || (action == provider.Create && existing.ID == "")) {
 		return fmt.Errorf("instance %s belongs to a different machine ID", v.Name)
 	}
@@ -275,6 +278,9 @@ func (b *Incus) apply(ctx context.Context, change provider.Change) error {
 		network := map[string]any{"version": 2, "ethernets": map[string]any{"eth0": map[string]any{"match": map[string]string{"macaddress": mac}, "set-name": "eth0", "dhcp4": false, "addresses": []string{v.IP + "/24"}, "routes": []any{map[string]any{"to": "0.0.0.0/0", "via": gateway}}, "nameservers": map[string]any{"addresses": []string{gateway}}}}}
 		netJSON, _ := json.Marshal(network)
 		cfg := map[string]any{"config": map[string]string{"user.metalfleet.managed": "true", "user.one.id": v.ID, "user.metalfleet.ssh-port": strconv.Itoa(v.SSHPort), "user.metalfleet.ssh-ip": b.PublicIP, "limits.cpu": strconv.Itoa(v.Resources.CPU), "limits.memory": fmt.Sprintf("%dMiB", v.Resources.Memory), "boot.autostart": "false", "cloud-init.user-data": change.CloudInit, "cloud-init.network-config": string(netJSON)}, "devices": map[string]any{"root": map[string]string{"type": "disk", "path": "/", "pool": "metal-fleet", "size": fmt.Sprintf("%dGiB", v.Resources.Disk)}, "eth0": map[string]string{"type": "nic", "name": "eth0", "network": "mfbr0", "hwaddr": mac, "ipv4.address": v.IP, "security.ipv4_filtering": "true", "security.mac_filtering": "true"}, "cloud-init": map[string]string{"type": "disk", "source": "cloud-init:config"}}}
+		if v.Pooled {
+			cfg["config"].(map[string]string)["user.one.pool"] = "true"
+		}
 		image, err := incusBaseImage(ctx)
 		if err != nil {
 			return err
@@ -297,7 +303,16 @@ func (b *Incus) apply(ctx context.Context, change provider.Change) error {
 				return e
 			}
 		}
-		return waitGuest(ctx, v.Name)
+		if err := waitGuest(ctx, v.Name); err != nil {
+			return err
+		}
+		if action == provider.Create && v.Pooled {
+			// Install an empty fleet allowlist without publishing a proxy.
+			private := *b
+			private.Private = true
+			return private.SyncKeys(ctx, v, nil)
+		}
+		return nil
 	case provider.Stop:
 		if existing.State == "stopped" {
 			return nil
@@ -409,7 +424,17 @@ func closeIncusSSH(ctx context.Context, name string) error {
 	return err
 }
 
+func (b *Incus) ActivateWarm(ctx context.Context, m provider.Machine, script string, keys []string) error {
+	if !m.Pooled || m.Name != poolName(m.ID) {
+		return errors.New("invalid Incus pool activation")
+	}
+	return b.configureAccess(ctx, m, keys, script)
+}
+
 func (b *Incus) SyncKeys(ctx context.Context, v provider.Machine, keys []string) error {
+	return b.configureAccess(ctx, v, keys, syncKeysScript)
+}
+func (b *Incus) configureAccess(ctx context.Context, v provider.Machine, keys []string, script string) error {
 	for _, key := range keys {
 		if _, err := normalizeKey(key); err != nil {
 			return err
@@ -419,6 +444,9 @@ func (b *Incus) SyncKeys(ctx context.Context, v provider.Machine, keys []string)
 	id, err := command(ctx, nil, "config", "get", v.Name, "user.one.id")
 	if err != nil {
 		return err
+	}
+	if v.Pooled && strings.TrimSpace(string(id)) != v.ID {
+		return errors.New("Incus pool identity changed")
 	}
 	if strings.TrimSpace(string(id)) == "" {
 		managed, err := command(ctx, nil, "config", "get", v.Name, "user.metalfleet.managed")
@@ -437,11 +465,11 @@ func (b *Incus) SyncKeys(ctx context.Context, v provider.Machine, keys []string)
 	if err := closeIncusSSH(ctx, v.Name); err != nil {
 		return err
 	}
-	_, err = command(ctx, strings.NewReader(strings.Join(keys, "\n")+"\n"), "exec", v.Name, "--mode", "non-interactive", "--", "sh", "-c", syncKeysScript)
+	_, err = command(ctx, strings.NewReader(strings.Join(keys, "\n")+"\n"), "exec", v.Name, "--mode", "non-interactive", "--", "sh", "-c", script)
 	if err != nil {
 		return err
 	}
-	if b.Private {
+	if b.Private || (v.Pooled && len(keys) == 0) {
 		return nil
 	}
 	_, err = command(ctx, nil, "config", "device", "add", v.Name, "fleet-ssh", "proxy", "nat=true",

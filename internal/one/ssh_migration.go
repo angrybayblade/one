@@ -14,7 +14,7 @@ import (
 )
 
 func supportsSSHTunnel(name string) bool {
-	return name == "incus" || name == "firecracker" || name == "qemu"
+	return name == "incus" || name == "firecracker" || name == "qemu" || name == "vz"
 }
 
 func verifyCutover(ctx context.Context, p Profile, vms []VM, out io.Writer) error {
@@ -102,16 +102,14 @@ func (e *Engine) checkCutover(ctx context.Context, verified []VM) error {
 	if err != nil {
 		return err
 	}
-	ops, err := records[Operation](e.Store, "operation")
+	ops, err := e.Store.activeOperations()
 	if err != nil {
 		return err
 	}
-	for _, op := range ops {
-		if op.Status == "pending" || op.Status == "running" {
-			return errors.New("wait for pending VM operations before SSH cutover")
-		}
+	if len(ops) > 0 {
+		return errors.New("wait for pending VM operations before SSH cutover")
 	}
-	inventory, err := e.Backend.Inventory(ctx)
+	inventory, err := e.inventory(ctx)
 	if err != nil {
 		return err
 	}
@@ -172,7 +170,7 @@ func (e *Engine) checkCutover(ctx context.Context, verified []VM) error {
 // original publication details so an explicit rollback can restore them.
 func (e *Engine) prepareTransport(ctx context.Context) error {
 	if e.Config.providerName() == "incus" && e.Config.SSHMode == "tunnel" {
-		inventory, err := e.Backend.Inventory(ctx)
+		inventory, err := e.inventory(ctx)
 		if err != nil {
 			return err
 		}
@@ -180,7 +178,11 @@ func (e *Engine) prepareTransport(ctx context.Context) error {
 			if !validName(item.Name) || item.ID == "" {
 				return errors.New("enroll managed Incus identities before cutover")
 			}
-			if err = closeIncusSSH(ctx, item.Name); err != nil {
+			runtimeName := item.Name
+			if item.Pooled {
+				runtimeName = poolName(item.ID)
+			}
+			if err = closeIncusSSH(ctx, runtimeName); err != nil {
 				return err
 			}
 		}

@@ -102,6 +102,15 @@ func (e *Engine) syncAccess(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if v.ActivationPending && v.Pooled && v.SSHPort != 0 && v.State == "error" {
+			// Also repair partially published guests from an interrupted older controller.
+			if err := e.withdrawActivation(ctx, v); err != nil {
+				e.mu.Lock()
+				e.health = fmt.Sprintf("withdrawing incomplete SSH access for %s: %v", v.Name, err)
+				e.mu.Unlock()
+			}
+			continue
+		}
 		if v.State != "running" {
 			continue
 		}

@@ -22,3 +22,6 @@ var LinuxVM []byte
 
 //go:embed egress-guest.py
 var GuestEgress []byte
+
+//go:embed install-macos.sh
+var InstallDarwin []byte

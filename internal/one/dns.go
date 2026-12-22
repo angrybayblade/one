@@ -63,7 +63,7 @@ func (c Config) syncDNS(ctx context.Context) error {
 		return err
 	}
 	return driver.EnsureA(ctx, c.Domain, []dnsprovider.ARecord{
-		{Name: "one." + c.Domain, IPv4: c.PublicIP},
+		{Name: c.dashboardName(), IPv4: c.PublicIP},
 		{Name: "*." + c.Domain, IPv4: c.PublicIP},
 	})
 }

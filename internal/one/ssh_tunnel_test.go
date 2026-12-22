@@ -295,6 +295,31 @@ func TestSSHProofAndTickets(t *testing.T) {
 	post("challenge", p.Token, host, 403, nil)
 }
 
+func TestPrivateFleetOrigins(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c := Config{Domain: "one.personal", DashboardAtApex: true, HTTPSPort: 8443, SSHMode: "tunnel"}
+	v := VM{Name: "playground"}
+	c.endpoints(&v)
+	if c.Dashboard() != "https://one.personal:8443" || v.URL != "https://playground.one.personal:8443" || v.SSHDestination != "playground.one.personal" {
+		t.Fatalf("wrong private origins: %s %s %s", c.Dashboard(), v.URL, v.SSHDestination)
+	}
+	for _, port := range []uint16{8443, 443, 0} {
+		c.HTTPSPort = port
+		f, err := profileFleet(Profile{Endpoint: c.Dashboard(), Domain: c.Domain})
+		if err != nil || f.domain != c.Domain {
+			t.Fatalf("unexpected fleet for %s: %v %v", c.Dashboard(), f, err)
+		}
+	}
+	if c.Dashboard() != "https://one.personal" {
+		t.Fatal(c.Dashboard())
+	}
+	for _, endpoint := range []string{"https://one.personal:0", "https://one.personal:65536", "https://one.personal:443/other", "https://other.personal", "https://one.personal@other.personal"} {
+		if _, err := profileFleet(Profile{Endpoint: endpoint, Domain: c.Domain}); err == nil {
+			t.Fatalf("accepted invalid dashboard %s", endpoint)
+		}
+	}
+}
+
 func TestLocalSSHFleet(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	f, err := profileFleet(Profile{Endpoint: "http://127.0.0.1:7080"})
@@ -503,7 +528,18 @@ func TestNativeSSHTunnel(t *testing.T) {
 	if checkOpenSSH() != nil {
 		t.Skip("needs patched OpenSSH")
 	}
+	t.Run("dashboard-subdomain", func(t *testing.T) { testNativeSSHTunnel(t, false) })
+	t.Run("private-apex", func(t *testing.T) { testNativeSSHTunnel(t, true) })
+}
+
+func testNativeSSHTunnel(t *testing.T, apex bool) {
 	s, d, p := tunnelFixture(t)
+	if apex {
+		s.Engine.Config.DashboardAtApex = true
+		s.Engine.Config.HTTPSPort = 8443
+		p.Domain = s.Engine.Config.Domain
+		p.Endpoint = s.Engine.Config.Dashboard()
+	}
 	// Valid authorization and redemption still work behind a throttled address.
 	s.Engine.Config.SSHLimits.SourceRate = 1
 	s.sshFailureLimited("127.0.0.1")

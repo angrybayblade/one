@@ -38,6 +38,8 @@ brew install lima
 make dev-firecracker
 ```
 
+The local Firecracker preview prepares one default-sized VM in the background. Run `ONE_PROFILE="$PWD/.one/firecracker/profile.json" one host status --json` to check `capacity.warm_pool.ready`. The spare reserves one vCPU, 1 GiB of RAM and 10 GiB of disk. Set `ONE_DEV_WARM_POOL_SIZE=0 make dev` to reclaim that capacity, or set another size that fits the host.
+
 The first run downloads Debian, Firecracker, and the Ubuntu guest image. The dedicated Linux host has 4 vCPUs, 8 GiB of memory, and a 64 GiB sparse disk. The dashboard runs at **http://127.0.0.1:7080** with Next.js Fast Refresh. Create a machine there, or use the project’s CLI profile from another terminal.
 
 ```sh

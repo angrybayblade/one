@@ -29,7 +29,7 @@ func openBrowser(target string) error {
 func browserLogin(ctx context.Context, profile Profile, keyPath string, skipKey bool, open func(string) error, output io.Writer) (Profile, error) {
 	// This is an unauthenticated enrollment. An existing token must never act as
 	// permission to grant a new device access; approval happens in the owner session.
-	a := APIClient{Profile: Profile{Endpoint: profile.Endpoint}}
+	a := APIClient{Profile: Profile{Endpoint: profile.Endpoint, TLSRoot: profile.TLSRoot}}
 	var identity localSSHIdentity
 	var err error
 	if !skipKey {
@@ -76,6 +76,7 @@ func browserLogin(ctx context.Context, profile Profile, keyPath string, skipKey 
 			Status    string `json:"status"`
 			Token     string `json:"token"`
 			Authority string `json:"authority"`
+			Domain    string `json:"domain"`
 		}
 		if err = a.Call(ctx, "POST", "/device/poll", map[string]string{"device_code": request.DeviceCode}, &result); err != nil {
 			return profile, err
@@ -93,6 +94,7 @@ func browserLogin(ctx context.Context, profile Profile, keyPath string, skipKey 
 			}
 			profile.Token = result.Token
 			profile.Authority = result.Authority
+			profile.Domain = result.Domain
 			return profile, nil
 		case "denied":
 			return profile, errors.New("device request denied by the owner; no profile or local key was changed")

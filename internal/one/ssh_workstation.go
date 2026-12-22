@@ -48,9 +48,27 @@ func profileFleet(p Profile) (fleetFiles, error) {
 			return fleetPaths("localhost")
 		}
 	}
-	domain, ok := strings.CutPrefix(p.Endpoint, "https://one.")
-	if !ok || domain == "localhost" {
+	host, ok := strings.CutPrefix(p.Endpoint, "https://")
+	if !ok {
 		return fleetFiles{}, errors.New("hostname SSH requires the fleet HTTPS dashboard endpoint")
+	}
+	if name, port, found := strings.Cut(host, ":"); found {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 || strconv.Itoa(int(n)) != port {
+			return fleetFiles{}, errors.New("invalid SSH dashboard port")
+		}
+		host = name
+	}
+	// Never trust an enrollment response to select an unrelated SSH suffix.
+	// Older controllers only supported one.<domain> and omitted the domain.
+	domain, prefixed := strings.CutPrefix(host, "one.")
+	if p.Domain == host {
+		domain = host
+	} else if !prefixed || (p.Domain != "" && p.Domain != domain) {
+		return fleetFiles{}, errors.New("SSH fleet domain does not match dashboard")
+	}
+	if domain == "localhost" || host == "one.localhost" {
+		return fleetFiles{}, errors.New("reserved local SSH domain")
 	}
 	return fleetPaths(domain)
 }
@@ -453,6 +471,15 @@ func proxyConnection(ctx context.Context, host string, out io.Writer, client *ht
 	if err = f.pin(p.Authority, false); err != nil {
 		return err
 	}
+	if p.TLSRoot != "" {
+		cfg, err := fleetTLS(p.TLSRoot)
+		if err != nil {
+			return err
+		}
+		copyDialer := *dialer
+		copyDialer.TLSClientConfig = cfg
+		dialer = &copyDialer
+	}
 	signer, release, err := deviceSigner(p)
 	if err != nil {
 		return err
@@ -494,7 +521,7 @@ func proxyConnection(ctx context.Context, host string, out io.Writer, client *ht
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+reply.Ticket)
 	headers.Set("X-One-Proof", base64.StdEncoding.EncodeToString(proof))
-	endpoint := "wss://one." + domain
+	endpoint := "wss://" + strings.TrimPrefix(p.Endpoint, "https://")
 	if domain == "localhost" {
 		endpoint = "ws://" + strings.TrimPrefix(p.Endpoint, "http://")
 	}

@@ -182,7 +182,7 @@ func TestGuestWelcomeProbe(t *testing.T) {
 			defer server.Close()
 			u, _ := url.Parse(server.URL)
 			port, _ := strconv.Atoi(u.Port())
-			err := checkWelcome(t.Context(), u.Hostname(), port)
+			err := checkWelcome(t.Context(), u.Hostname(), port, guestTransport)
 			if (err == nil) != (status == http.StatusOK) {
 				t.Fatalf("welcome status %d: %v", status, err)
 			}

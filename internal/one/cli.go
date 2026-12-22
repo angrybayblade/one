@@ -3,7 +3,10 @@ package one
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +24,7 @@ import (
 )
 
 type Profile struct {
+	TLSRoot   string `json:"tls_root,omitempty"`
 	Authority string `json:"ssh_authority,omitempty"`
 	Identity  string `json:"ssh_identity,omitempty"`
 	Endpoint  string `json:"endpoint"`
@@ -32,6 +36,47 @@ type Profile struct {
 type APIClient struct {
 	Profile Profile
 	Client  *http.Client
+}
+
+// A private authority belongs to a single profile. Never change the
+// process-wide trust store or disable server name verification.
+func fleetTLS(root string) (*tls.Config, error) {
+	block, rest := pem.Decode([]byte(root))
+	if block == nil || block.Type != "CERTIFICATE" || len(rest) > 0 {
+		return nil, errors.New("invalid fleet TLS root")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !cert.IsCA || cert.CheckSignatureFrom(cert) != nil {
+		return nil, errors.New("invalid fleet TLS authority")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	return &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, nil
+}
+
+type fleetTransport struct {
+	*http.Transport
+	root string
+}
+
+func (p Profile) secureClient(client *http.Client) error {
+	if t, ok := client.Transport.(*fleetTransport); ok {
+		if t.root == p.TLSRoot {
+			return nil
+		}
+		client.Transport = nil
+	}
+	if p.TLSRoot == "" {
+		return nil
+	}
+	cfg, err := fleetTLS(p.TLSRoot)
+	if err != nil {
+		return err
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = cfg
+	client.Transport = &fleetTransport{t, p.TLSRoot}
+	return nil
 }
 
 func (a APIClient) Call(ctx context.Context, method, path string, in, out any) error {
@@ -60,6 +105,9 @@ func (a APIClient) call(ctx context.Context, method, path string, in, out any, h
 	client := http.Client{Timeout: 30 * time.Second}
 	if a.Client != nil {
 		client = *a.Client
+	}
+	if err := a.Profile.secureClient(&client); err != nil {
+		return err
 	}
 	// All management endpoints respond directly. A redirect must never replay
 	// a login, device code, or credential body to a different destination.
@@ -120,6 +168,9 @@ func readProfile() (Profile, error) {
 	}
 	e = json.Unmarshal(b, &p)
 	if endpoint := os.Getenv("ONE_ENDPOINT"); endpoint != "" {
+		if strings.TrimRight(endpoint, "/") != strings.TrimRight(p.Endpoint, "/") {
+			p.TLSRoot = ""
+		}
 		p.Endpoint = endpoint
 	}
 	if token := os.Getenv("ONE_TOKEN"); token != "" {
@@ -154,7 +205,8 @@ func RunCLI(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
 		fmt.Fprintln(out, `One — personal VMs on your bare metal
 
-one up NAME [--host user@IP --domain example.com --dns NAME --provider NAME]
+one up NAME [--config FILE] [--host user@IP --domain example.com --dns NAME --provider NAME]
+            [--public-ip IP --https-port 443 --bundle DIR]
             [--cpu 1 --memory 1GiB --disk 10GiB --key ~/.ssh/id_ed25519.pub]
             [--yes | --skip-ssh-key] [--ssh-mode tunnel|direct|migration]
 one serve [--provider NAME | --demo] [--listen 127.0.0.1:7080 --data .one --assets web/out]
@@ -185,12 +237,17 @@ one claim --config /etc/one/config.json
 one reset-owner --config /etc/one/config.json
 one bootstrap --config /etc/one/config.json
 
-Flags may precede or follow NAME. Default DNS provider: cloudflare (CLOUDFLARE_API_TOKEN).
+Flags may precede or follow NAME. Deployment flags override the JSON config.
+Linux uses Cloudflare by default (CLOUDFLARE_API_TOKEN). The vz provider uses existing DNS.
 Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		return nil
 	}
 	switch args[0] {
 	case "version", "--version":
+		if len(args) == 2 && args[1] == "--deployment-protocol" {
+			_, err := fmt.Fprintln(out, "pool-v1")
+			return err
+		}
 		if len(args) != 1 {
 			return errors.New("usage: one version")
 		}
@@ -314,6 +371,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		p := Profile{Endpoint: *endpoint, Token: os.Getenv(*tokenEnv)}
 		if previous, err := readProfile(); err == nil && strings.TrimRight(previous.Endpoint, "/") == strings.TrimRight(p.Endpoint, "/") {
 			p.Identity = previous.Identity
+			p.TLSRoot = previous.TLSRoot
 		}
 		p.Endpoint = strings.TrimRight(p.Endpoint, "/")
 		if p.Token == "" {
@@ -326,13 +384,33 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 				return e
 			}
 		} else {
-			if e = (APIClient{Profile: p}).Call(ctx, "GET", "/host", nil, nil); e != nil {
+			var host struct {
+				Domain  string
+				SSHMode string `json:"ssh_mode"`
+			}
+			client := APIClient{Profile: p}
+			if e = client.Call(ctx, "GET", "/host", nil, &host); e != nil {
 				return e
 			}
+			p.Domain = host.Domain
 			if !*skip {
-				p.Identity, e = approvedIdentity(ctx, APIClient{Profile: p}, *keyPath)
+				p.Identity, e = approvedIdentity(ctx, client, *keyPath)
 				if e != nil {
 					return e
+				}
+				if host.SSHMode == "tunnel" || host.SSHMode == "migration" {
+					if _, e = profileFleet(p); e != nil {
+						return e
+					}
+					var info struct{ Authority, Fingerprint string }
+					if e = client.Call(ctx, "GET", "/ssh/authority", nil, &info); e != nil {
+						return fmt.Errorf("device SSH enrollment failed (use --skip-ssh-key for API-only login): %w", e)
+					}
+					identity, err := prepareIdentity(p.Identity+".pub", p)
+					if err != nil || info.Authority == "" || identity.fingerprint() != info.Fingerprint {
+						return errReauth
+					}
+					p.Authority = info.Authority
 				}
 			}
 		}
@@ -370,7 +448,9 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	providerName := f.String("provider", "", "VM provider for host installation")
 	host := f.String("host", "", "existing SSH destination")
 	domain := f.String("domain", "", "DNS suffix")
-	dns := f.String("dns", defaultDNSProvider, "DNS provider")
+	dns := f.String("dns", "", "DNS provider")
+	configPath := f.String("config", "", "deployment JSON file")
+	httpsPort := f.Int("https-port", 0, "fleet HTTPS listener port")
 	port := f.Int("port", 80, "guest HTTP port")
 	visibility := f.String("visibility", "private", "private, public, disabled")
 	asJSON := f.Bool("json", false, "JSON output")
@@ -378,7 +458,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	yes := f.Bool("yes", false, "approve SSH key registration or permanent disk deletion")
 	skipKey := f.Bool("skip-ssh-key", false, "create without registering this computer for SSH")
 	bundle := f.String("bundle", "", "local release bundle directory")
-	publicIP := f.String("public-ip", "", "public IPv4, defaults to SSH host IPv4")
+	publicIP := f.String("public-ip", "", "server IPv4, defaults to SSH host IPv4")
 	wait := f.Bool("wait", true, "wait for completion")
 	name := ""
 	sshArgs := []string{}
@@ -411,19 +491,27 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	}
 	explicit := map[string]bool{}
 	f.Visit(func(v *flag.Flag) { explicit[v.Name] = true })
-	if explicit["ssh-mode"] && (cmd != "up" || *host == "") {
-		return errors.New("--ssh-mode requires one up with --host")
+	deployment := InstallOptions{Host: *host, Domain: *domain, Provider: *providerName, SSHMode: *sshMode, DNSProvider: *dns, PublicIP: *publicIP, HTTPSPort: *httpsPort, Bundle: *bundle, SkipKey: *skipKey, KeyPath: *keyPath, Yes: *yes}
+	if explicit["config"] {
+		if cmd != "up" {
+			return errors.New("--config requires one up")
+		}
+		if err := deployment.loadDefaults(*configPath); err != nil {
+			return err
+		}
+		if deployment.Host == "" {
+			return errors.New("deployment config requires a host or --host")
+		}
 	}
-	if explicit["provider"] && (cmd != "up" || *host == "") {
-		return errors.New("--provider selects the runtime at host installation; use one up NAME --host ... --domain ...")
-	}
-	if explicit["dns"] && (cmd != "up" || *host == "") {
-		return errors.New("--dns selects the DNS provider at host installation; use one up NAME --host ... --domain ...")
+	for _, key := range []string{"host", "ssh-mode", "provider", "dns", "https-port", "public-ip", "bundle", "domain"} {
+		if explicit[key] && (cmd != "up" || deployment.Host == "") {
+			return fmt.Errorf("--%s requires one up with a deployment host", key)
+		}
 	}
 	p, profileErr := readProfile()
-	if cmd == "up" && *host != "" {
-		if !validName(name) {
-			return errors.New("supply a valid VM name before installing")
+	if cmd == "up" && deployment.Host != "" {
+		if !validName(name) || runtimeNamePattern.MatchString(name) {
+			return errors.New("supply a valid, non-reserved VM name before installing")
 		}
 		m, err := quantity(*memory, "memory")
 		if err != nil {
@@ -441,11 +529,11 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 				return err
 			}
 		}
-		if *domain == "" {
-			return errors.New("first up requires --domain")
+		if deployment.Domain == "" {
+			return errors.New("first up requires a domain in the deployment config or --domain")
 		}
 		var e error
-		p, e = Install(ctx, InstallOptions{SSHMode: *sshMode, Provider: *providerName, DNSProvider: *dns, SkipKey: *skipKey, KeyPath: *keyPath, Yes: *yes, Host: *host, Domain: *domain, PublicIP: *publicIP, Bundle: *bundle}, errOut)
+		p, e = Install(ctx, deployment, errOut)
 		if e != nil {
 			return e
 		}
@@ -458,6 +546,13 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		return errors.New("no profile; run one up with --host and --domain, or one login")
 	}
 	a := APIClient{Profile: p}
+	if p.TLSRoot != "" {
+		a.Client = &http.Client{Timeout: 30 * time.Second}
+		if err := p.secureClient(a.Client); err != nil {
+			return err
+		}
+		defer a.Client.CloseIdleConnections()
+	}
 	printValue := func(v any) error { enc := json.NewEncoder(out); enc.SetIndent("", "  "); return enc.Encode(v) }
 	if cmd == "list" {
 		var v []VM
@@ -673,7 +768,11 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		path += "/" + action
 	}
 	var op Operation
-	if e := a.Call(ctx, "POST", path, body, &op); e != nil {
+	var headers http.Header
+	if action == "create" && *wait {
+		headers = http.Header{"Prefer": {"wait=1"}}
+	}
+	if e := a.call(ctx, "POST", path, body, &op, headers); e != nil {
 		return e
 	}
 	if *wait {
@@ -688,7 +787,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	if !*asJSON {
 		fmt.Fprintf(out, "%s: %s (%s)\n", name, action, op.Status)
 	}
-	if *wait && action != "delete" {
+	if *wait && action != "delete" && !(cmd == "create" && *asJSON) {
 		var v VM
 		if e := a.Call(ctx, "GET", "/vms/"+name, nil, &v); e != nil {
 			return e
@@ -715,7 +814,7 @@ func (a APIClient) reportConnections(ctx context.Context, out io.Writer, v VM, p
 		}
 	}
 	if probe && !host.Demo && !host.LocalDevelopment {
-		if err := waitHTTPS(ctx, v.URL); err != nil {
+		if err := waitHTTPS(ctx, v.URL, a.Profile); err != nil {
 			return err
 		}
 	}
@@ -837,7 +936,7 @@ func serveCLI(ctx context.Context, args []string, errOut io.Writer) error {
 	}
 	c.DevUI = *devUI
 	c.DevLogin = *devLogin
-	if !c.Demo && ((!ValidDomain(c.Domain) && !c.localFirecracker()) || !ValidIP(c.PublicIP)) {
+	if !c.Demo && ((!ValidDomain(c.Domain) && !c.localFirecracker()) || (!ValidIP(c.PublicIP) && !(c.Provider == "vz" && c.PublicIP == "127.0.0.1"))) {
 		return errors.New("invalid server configuration")
 	}
 	return Serve(ctx, c)

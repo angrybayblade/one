@@ -19,6 +19,7 @@ if [ ! -e /etc/one/installer-owned ]; then
 fi
 stage verify-bundle
 sha256sum -c SHA256SUMS
+[ "$(./one version --deployment-protocol)" = pool-v1 ] || fail 'Incompatible controller bundle. Rebuild with make release.'
 if [ -d providers ]; then
     export ONE_PROVIDER_DIR="$PWD/providers"
     chmod 0755 providers/*/driver
@@ -32,6 +33,15 @@ set --
 if [ -f incus-image.sha256 ]; then set -- "$(cat incus-image.sha256)"; fi
 sh ./prepare.sh "$@"
 touch /etc/one/installer-owned
+# The driver is supplied by the workstation. Verify its protocol separately
+# after provider dependencies are available and before switching releases.
+for kind in firecracker qemu; do
+    if [ -x "providers/$kind/driver" ]; then
+        printf '{"version":1,"provider":"%s","method":"capabilities"}' "$kind" |
+            "providers/$kind/driver" | python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if r["version"]==1 and r["result"].get("warm_pool") is True else 1)' ||
+            fail 'Incompatible VM driver. Rebuild with make release.'
+    fi
+done
 stage packages
 apt-get update </dev/null
 apt-get install -y caddy nftables curl python3 </dev/null

@@ -1829,10 +1829,11 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                     memory_mib: Number(data.get("memory")),
                     disk_gib: Number(data.get("disk")),
                   },
-                });
+                }, { Prefer: "wait=1" });
                 setOps((prev) => [...prev, op]);
                 setCreating(false);
-                setNotice("Machine creation queued");
+                setNotice(op.status === "succeeded" ? "Machine created" :
+                  op.status === "failed" ? op.error || "Machine creation failed" : "Machine creation queued");
                 await load();
               })
             }
@@ -1848,7 +1849,7 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
               />
               <small>
                 Your URL: &lt;name&gt;.{host?.domain}
-                {host?.local_development && window.location.port
+                {window.location.port
                   ? `:${window.location.port}`
                   : ""}
               </small>

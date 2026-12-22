@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -17,8 +19,18 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const controlSocket = "/run/one-ssh-control/broker.sock"
-const gatewaySocket = "/run/one-ssh-gateway/http.sock"
+var controlSocket = sshSocket("/run/one-ssh-control/broker.sock")
+var gatewaySocket = sshSocket("/run/one-ssh-gateway/http.sock")
+
+func sshSocket(path string) string {
+	if runtime.GOOS == "darwin" {
+		if dir := os.Getenv("ONE_SSH_SOCKET_DIR"); filepath.IsAbs(dir) {
+			return filepath.Join(dir, filepath.Base(path))
+		}
+	}
+	return path
+}
+
 const connectPath = "/api/v1/ssh/connect"
 
 // The Mac reaches the development controller through its Lima SSH forward.
@@ -40,6 +52,7 @@ var devSSHProxy = &httputil.ReverseProxy{
 const sshRateLimitedReply byte = 2
 
 type redemption struct {
+	Probe                     bool `json:",omitempty"`
 	Dashboard, Ticket, Source string
 	Proof                     []byte
 }
@@ -99,7 +112,12 @@ func (s *Server) redeem(parent context.Context, control *net.UnixConn) {
 	deadline, _ := job.Deadline()
 	control.SetDeadline(deadline)
 	var req redemption
-	if json.NewDecoder(io.LimitReader(control, 16384)).Decode(&req) != nil || req.Dashboard != "one."+s.Engine.Config.Domain {
+	c := s.Engine.Config
+	if json.NewDecoder(io.LimitReader(control, 16384)).Decode(&req) != nil || req.Dashboard != c.httpsHost(c.dashboardName()) {
+		return
+	}
+	if req.Probe {
+		_, _ = control.Write([]byte("ready"))
 		return
 	}
 	h := &s.ssh
@@ -173,6 +191,24 @@ func runGateway(ctx context.Context) error {
 type sshGateway struct{ socket string }
 
 func (gateway sshGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// This path is only on the private Unix listener. Ingress routes the
+	// exact connect path, never this probe. It issues no tickets or guest FDs.
+	if r.Method == http.MethodGet && r.URL.Path == "/ready" {
+		ctl, err := net.DialTimeout("unix", gateway.socket, time.Second)
+		if err == nil {
+			defer ctl.Close()
+			ctl.SetDeadline(time.Now().Add(time.Second))
+			var reply [5]byte
+			if json.NewEncoder(ctl).Encode(redemption{Dashboard: r.Host, Probe: true}) == nil {
+				if _, err = io.ReadFull(ctl, reply[:]); err == nil && string(reply[:]) == "ready" {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	ticket, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	proof, err := base64.StdEncoding.DecodeString(r.Header.Get("X-One-Proof"))
 	if !nonBrowser(r) || r.Method != "GET" || r.URL.Path != connectPath || !websocket.IsWebSocketUpgrade(r) || !ok || len(ticket) != 64 || err != nil || len(proof) == 0 || len(proof) > 4096 {

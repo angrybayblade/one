@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"metalfleet/internal/secretstore"
+	"metalfleet/provider"
 
 	_ "modernc.org/sqlite"
 )
@@ -76,7 +77,8 @@ func OpenStore(dir string) (*Store, error) {
 		return nil, e
 	}
 	db.SetMaxOpenConns(1)
-	if _, e = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS credential_hash ON records(json_extract(data,'$.hash')) WHERE kind='credential';`); e != nil {
+	if _, e = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS credential_hash ON records(json_extract(data,'$.hash')) WHERE kind='credential';
+ CREATE INDEX IF NOT EXISTS active_operation ON records(kind) WHERE ` + activeFilter + `;`); e != nil {
 		db.Close()
 		return nil, e
 	}
@@ -123,8 +125,18 @@ func (s *Store) Delete(kind, id string) error {
 	_, e := s.db.Exec(`DELETE FROM records WHERE kind=? AND id=?`, kind, id)
 	return e
 }
+
+const activeFilter = `kind='operation' AND json_extract(data,'$.status') IN ('pending','running')`
+
+// The partial index retains queue order (rowid) without scanning finished jobs.
+func (s *Store) activeOperations() ([]Operation, error) {
+	return queryRecords[Operation](s, "operation", `SELECT data FROM records INDEXED BY active_operation WHERE `+activeFilter+` ORDER BY rowid`)
+}
 func records[T any](s *Store, kind string) ([]T, error) {
-	rows, e := s.db.Query(`SELECT data FROM records WHERE kind=? ORDER BY rowid`, kind)
+	return queryRecords[T](s, kind, `SELECT data FROM records WHERE kind=? ORDER BY rowid`, kind)
+}
+func queryRecords[T any](s *Store, kind, query string, args ...any) ([]T, error) {
+	rows, e := s.db.Query(query, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -144,6 +156,11 @@ func records[T any](s *Store, kind string) ([]T, error) {
 	return out, rows.Err()
 }
 
+// Keep the original record kinds for compatibility with deployed VZ fleets.
+// A store is bound to exactly one provider.
+const spareKind = "vz-spare"
+const bindingKind = "vz-binding"
+
 // Commit the desired VM and operation together before performing external work.
 func (s *Store) Schedule(v VM, op Operation) error {
 	tx, e := s.db.Begin()
@@ -151,6 +168,19 @@ func (s *Store) Schedule(v VM, op Operation) error {
 		return e
 	}
 	defer tx.Rollback()
+	if op.Warm {
+		// A pool disk can cross into the user inventory exactly once.
+		result, err := tx.Exec(`DELETE FROM records WHERE kind=? AND id=?`, spareKind, v.ID)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return errors.New("spare no longer available")
+		}
+		if _, err = tx.Exec(`INSERT INTO records(kind,id,data) VALUES(?,?,json_quote(?))`, bindingKind, v.ID, v.Name); err != nil {
+			return err
+		}
+	}
 	for _, r := range []struct {
 		k, i string
 		v    any
@@ -180,7 +210,7 @@ func (s *Store) Finish(v VM, op Operation, deleted bool) error {
 			WHERE kind='ssh-host' AND id=?`, until, v.ID); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`DELETE FROM records WHERE (kind='egress' AND json_extract(data,'$.machine_id')=?) OR (kind='egress-sync' AND id=?)`, v.ID, v.ID); err != nil {
+		if _, err = tx.Exec(`DELETE FROM records WHERE (kind=? AND id=?) OR (kind='egress' AND json_extract(data,'$.machine_id')=?) OR (kind='egress-sync' AND id=?)`, bindingKind, v.ID, v.ID, v.ID); err != nil {
 			return err
 		}
 		_, err = tx.Exec(`DELETE FROM records WHERE kind='vm' AND id=?`, v.Name)
@@ -299,8 +329,37 @@ func insertCredential(tx *sql.Tx, credential Credential) error {
 	return err
 }
 
-// Pin the driver before it can inspect or mutate a fleet. In particular a
-// mistyped server configuration must never reconcile another provider's disks.
+const poolSuffix = "/pool-v1"
+const fenceProviderSQL = `UPDATE records SET data=json_quote(json_extract(data,'$') || ?) WHERE kind='settings' AND id='vm_provider' AND instr(data,?)=0`
+
+// Migrate early pool builds that wrote reservations without a schema fence.
+func (s *Store) protectPool() error {
+	_, err := s.db.Exec(fenceProviderSQL+` AND EXISTS(SELECT 1 FROM records WHERE kind IN (?,?))`, poolSuffix, poolSuffix, spareKind, bindingKind)
+	return err
+}
+
+// Persist the compatibility fence atomically with the first reservation.
+// Keep it after disabling refill because assigned disks retain their bindings.
+func (s *Store) reserveSpare(m provider.Machine) error {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(fenceProviderSQL, poolSuffix, poolSuffix); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO records(kind,id,data) VALUES(?,?,?)`, spareKind, m.ID, string(raw)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Reject an incompatible driver before it can inspect or mutate a fleet.
 func (s *Store) bindProvider(name string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -332,7 +391,10 @@ func (s *Store) bindProvider(name string) error {
 	if err := tx.QueryRow(`SELECT data FROM records WHERE kind='settings' AND id='vm_provider'`).Scan(&pinned); err != nil {
 		return err
 	}
-	if pinned != string(data) {
+	// A controller without logical-to-runtime bindings must reject the fleet
+	// at its existing provider check, before it can adopt internal names.
+	versioned, _ := json.Marshal(name + poolSuffix)
+	if pinned != string(data) && pinned != string(versioned) {
 		return fmt.Errorf("fleet belongs to provider %s, requested %q", pinned, name)
 	}
 	return tx.Commit()

@@ -47,6 +47,8 @@ func (n Network) Validate() error {
 }
 
 type Machine struct {
+	// Pooled marks a Linux runtime whose stable name is independent of the user's DNS name.
+	Pooled    bool      `json:"pooled,omitempty"`
 	ID        string    `json:"id"` // stable One ID, persisted before any runtime mutation
 	Name      string    `json:"name"`
 	Resources Resources `json:"resources"`
@@ -132,6 +134,13 @@ type EgressInstaller interface {
 type HostEnrollment interface {
 	HostKey(context.Context, Machine) (string, error)
 	InstallCertificate(context.Context, Machine, string) error
+}
+
+// WarmActivator executes One's activation script on a verified, prebooted
+// machine. An empty allowlist must leave direct SSH closed. The controller
+// calls SyncKeys to publish access after the final readiness check.
+type WarmActivator interface {
+	ActivateWarm(context.Context, Machine, string, []string) error
 }
 
 const InstallHostCertificate = `set -eu

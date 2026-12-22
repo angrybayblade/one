@@ -26,10 +26,12 @@ var BuildID = "development"
 
 type Resources = provider.Resources
 type VM struct {
-	SSHMode        string `json:"ssh_mode"`
-	SSHDestination string `json:"ssh_destination,omitempty"`
-	SSHReady       bool   `json:"ssh_ready"`
-	Slot           int    `json:"slot,omitempty"`
+	Pooled            bool   `json:"pooled,omitempty"`
+	ActivationPending bool   `json:"activation_pending,omitempty"`
+	SSHMode           string `json:"ssh_mode"`
+	SSHDestination    string `json:"ssh_destination,omitempty"`
+	SSHReady          bool   `json:"ssh_ready"`
+	Slot              int    `json:"slot,omitempty"`
 
 	AccessRevision string    `json:"access_revision,omitempty"`
 	AccessStatus   string    `json:"access_status,omitempty"`
@@ -51,6 +53,7 @@ type VM struct {
 	Created        time.Time `json:"created_at"`
 }
 type Operation struct {
+	Warm     bool       `json:"warm,omitempty"`
 	ID       string     `json:"id"`
 	VM       string     `json:"vm"`
 	Action   string     `json:"action"`
@@ -60,27 +63,31 @@ type Operation struct {
 	Finished *time.Time `json:"finished_at,omitempty"`
 }
 type Capacity struct {
-	Total     Resources `json:"total"`
-	Reserved  Resources `json:"reserved"`
-	Allocated Resources `json:"allocated"`
-	FreeDisk  int64     `json:"free_disk_gib"`
+	WarmPool  *WarmPoolStatus `json:"warm_pool,omitempty"`
+	Total     Resources       `json:"total"`
+	Reserved  Resources       `json:"reserved"`
+	Allocated Resources       `json:"allocated"`
+	FreeDisk  int64           `json:"free_disk_gib"`
 }
 type Config struct {
-	SSHMode   string    `json:"ssh_mode,omitempty"`
-	SSHLimits SSHLimits `json:"ssh_limits,omitzero"`
+	WarmPool  *WarmPoolConfig `json:"warm_pool,omitempty"`
+	SSHMode   string          `json:"ssh_mode,omitempty"`
+	SSHLimits SSHLimits       `json:"ssh_limits,omitzero"`
 
-	Provider    string    `json:"provider,omitempty"`
-	DevUI       string    `json:"-"` // Explicit loopback-only development frontend; never persisted.
-	DevLogin    bool      `json:"-"`
-	DNSProvider string    `json:"dns_provider,omitempty"`
-	DNSFile     string    `json:"dns_credential_file,omitempty"`
-	Domain      string    `json:"domain"`
-	PublicIP    string    `json:"public_ip"`
-	Listen      string    `json:"listen"`
-	DataDir     string    `json:"data_dir"`
-	Assets      string    `json:"assets"`
-	Demo        bool      `json:"demo"`
-	Reserve     Resources `json:"reserve"`
+	Provider        string    `json:"provider,omitempty"`
+	DevUI           string    `json:"-"` // Explicit loopback-only development frontend; never persisted.
+	DevLogin        bool      `json:"-"`
+	DNSProvider     string    `json:"dns_provider,omitempty"`
+	DNSFile         string    `json:"dns_credential_file,omitempty"`
+	Domain          string    `json:"domain"`
+	DashboardAtApex bool      `json:"dashboard_at_apex,omitempty"`
+	HTTPSPort       uint16    `json:"https_port,omitempty"`
+	PublicIP        string    `json:"public_ip"`
+	Listen          string    `json:"listen"`
+	DataDir         string    `json:"data_dir"`
+	Assets          string    `json:"assets"`
+	Demo            bool      `json:"demo"`
+	Reserve         Resources `json:"reserve"`
 }
 type Credential struct {
 	KeyID   string    `json:"key_id,omitempty"`
@@ -154,11 +161,27 @@ func (c Config) localFirecracker() bool {
 }
 func (c Config) localGateway() bool { return c.Demo || c.localFirecracker() }
 
+func (c Config) dashboardName() string {
+	if c.DashboardAtApex {
+		return c.Domain
+	}
+	return "one." + c.Domain
+}
+
+// Only HTTP authorities carry the external port. SSH host certificates,
+// DNS records and machine names always use the bare hostname.
+func (c Config) httpsHost(name string) string {
+	if c.HTTPSPort == 0 || c.HTTPSPort == 443 {
+		return name
+	}
+	return fmt.Sprintf("%s:%d", name, c.HTTPSPort)
+}
+
 func (c Config) Dashboard() string {
 	if c.localGateway() {
 		return "http://" + c.Listen
 	}
-	return "https://one." + c.Domain
+	return "https://" + c.httpsHost(c.dashboardName())
 }
 
 // Keep the loopback IP endpoint for CLI profiles. WebAuthn requires a DNS
@@ -177,7 +200,7 @@ func (c Config) appURL(name string) *url.URL {
 		_, port, _ := net.SplitHostPort(c.Listen)
 		return &url.URL{Scheme: "http", Host: net.JoinHostPort(name+".localhost", port)}
 	}
-	return &url.URL{Scheme: "https", Host: name + "." + c.Domain}
+	return &url.URL{Scheme: "https", Host: c.httpsHost(name + "." + c.Domain)}
 }
 
 func (c Config) endpoints(v *VM) {
@@ -203,7 +226,11 @@ func (c Config) endpoints(v *VM) {
 }
 
 func (v VM) machine() provider.Machine {
-	return provider.Machine{ID: v.ID, Name: v.Name, Resources: v.Resources,
+	name := v.Name
+	if v.Pooled {
+		name = poolName(v.ID)
+	}
+	return provider.Machine{ID: v.ID, Name: name, Pooled: v.Pooled, Resources: v.Resources,
 		Network: provider.Network{Slot: v.Slot, IP: v.IP, SSHHost: v.SSHHost, SSHPort: v.SSHPort}}
 }
 

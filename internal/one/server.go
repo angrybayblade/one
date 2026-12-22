@@ -175,7 +175,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	c := s.Engine.Config
-	expected := "one." + c.Domain
+	expected := c.httpsHost(c.dashboardName())
 	if c.localGateway() {
 		expected = strings.TrimPrefix(c.browserDashboard(), "http://")
 		if r.Host == c.Listen {
@@ -602,6 +602,11 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, action, name str
 		fail(w, 409, err)
 		return
 	}
+	if op.Warm && r.Header.Get("Prefer") == "wait=1" {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		op = s.Engine.waitOperation(ctx, op)
+	}
 	respond(w, 202, op)
 }
 func (s *Server) operations(w http.ResponseWriter, r *http.Request) {
@@ -779,7 +784,7 @@ func (s *Server) guest(w http.ResponseWriter, r *http.Request) {
 	}
 	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(v.IP, fmt.Sprint(v.Port))}
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = guestTransport
+	proxy.Transport = s.Engine.appTransport(v)
 	proxy.ModifyResponse = func(res *http.Response) error {
 		if v.Visibility != "public" {
 			res.Header.Del("Cache-Control")
@@ -818,7 +823,7 @@ func (s *Server) guest(w http.ResponseWriter, r *http.Request) {
 // TLS on-demand permission endpoint runs on a separate loopback listener.
 func (s *Server) TLSAllowed(w http.ResponseWriter, r *http.Request) {
 	host := r.URL.Query().Get("domain")
-	if host == "one."+s.Engine.Config.Domain {
+	if host == s.Engine.Config.dashboardName() {
 		w.WriteHeader(200)
 		return
 	}
@@ -872,7 +877,7 @@ func Serve(ctx context.Context, c Config) error {
 	defer store.Close()
 	c = engine.Config
 	var tlsListener net.Listener
-	if !c.localGateway() {
+	if !c.localGateway() && c.Provider != "vz" {
 		tlsListener, err = net.Listen("tcp", "127.0.0.1:7081")
 		if err != nil {
 			return err

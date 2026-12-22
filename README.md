@@ -1,8 +1,8 @@
 # One
 
-One turns a Linux server into a personal VM host. Run `one up dev` to create a persistent machine, `one ssh dev` to connect, and `one open dev` to open its web app. The Next.js console manages the same fleet, including CPU, memory, disk, and who can reach each app.
+One turns a Linux server or Apple silicon Mac into a personal VM host. Run `one up dev` to create a persistent machine, `one ssh dev` to connect, and `one open dev` to open its web app. The Next.js console manages the same fleet, including CPU, memory, disk, and who can reach each app.
 
-This is a single-owner proof of concept inspired by exe.dev. Each installation manages one host with Incus, Firecracker, QEMU/KVM, or a compatible executable provider. On a deployed host, One configures guest networking, Cloudflare DNS, and HTTPS through Caddy. Apps start private.
+This is a single-owner proof of concept inspired by exe.dev. Each installation manages one host with Incus, Firecracker, QEMU/KVM, Apple Virtualization through Lima, or a compatible executable provider. Linux installations can manage Cloudflare DNS. Mac installations use your existing DNS and a private CA. Both serve HTTPS through Caddy. Apps start private.
 
 Release `0.1.0` includes encrypted outbound credentials and automatic migration of existing grants. Back up the fleet encryption key separately when upgrading. Run `one version` to check the installed CLI. [Credential storage and recovery](docs/EGRESS.md#credential-storage-and-recovery) · [Next release cycle](PLAN.md#next-release-cycle)
 
@@ -13,7 +13,8 @@ Choose the guide that matches what you want to try.
 | I want to… | Start here |
 | --- | --- |
 | Explore the console and CLI on my computer | [Start the local demo](#try-it-locally). A simulated machine can serve a demo page. |
-| SSH into a real VM on my Mac | [Start the Firecracker development host](docs/DEVELOPMENT.md#run-real-firecracker-guests-on-a-mac). Requires an M3 or newer Mac with macOS 15+. |
+| Host a private fleet on my Mac | [Deploy natively on macOS](docs/MACOS.md) with Apple Virtualization and private DNS. |
+| Develop with Firecracker on my Mac | [Start the Firecracker development host](docs/DEVELOPMENT.md#run-real-firecracker-guests-on-a-mac). Requires an M3 or newer Mac with macOS 15+. |
 | Run my own fleet with public DNS and private HTTPS apps | [Check my Linux server and install One](docs/DEPLOYMENT.md#host-compatibility). |
 
 Once One is running, open **One documentation** in the console footer, or **Setup and sign-in guides** on the sign-in page. The guides are available before owner setup at `/docs/` on your dashboard. Each step has a command or console action, its expected result, and troubleshooting. [Open local guides](http://127.0.0.1:7080/docs/)

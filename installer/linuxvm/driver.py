@@ -336,7 +336,7 @@ def inventory(kind):
         observed = state(kind, entry.name)
         ready = ("one:" + record["id"] + ":ssh", "one:" + record["id"] + ":empty")
         found.append({k: record[k] for k in ("id", "name", "resources", "network")} |
-                     {"state": observed, "access_pending": observed == "running" and tap_alias(record) not in ready})
+                     {"pooled": record.get("pooled", False), "state": observed, "access_pending": observed == "running" and tap_alias(record) not in ready})
     return found
 
 
@@ -535,19 +535,20 @@ def boot(kind, directory, record):
         if state(kind, name) in ("stopped", "error"):
             raise ValueError("VM exited during boot; inspect journalctl -u " + unit(kind, name))
         try:
-            ssh(directory, record, "true", timeout=8)
+            # Seed the clock during the retried readiness probe. Noble on
+            # arm64 Firecracker lacks the PL031 RTC driver. A busy guest may
+            # accept an SSH connection before it can run sudo reliably.
+            probe = "true"
+            if kind == "firecracker" and platform.machine() == "aarch64":
+                host_time = int(time.time())
+                probe = (f'guest=$(date +%s) && if [ "$guest" -lt {host_time - 5} ] '
+                         f'|| [ "$guest" -gt {host_time + 5} ]; then sudo -n date -s @{host_time}; fi')
+            ssh(directory, record, probe, timeout=10)
             break
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             time.sleep(1)
     else:
         raise ValueError("timed out waiting for guest SSH on " + name)
-    # The Noble arm64 cloud image lacks the PL031 RTC driver. Seed the guest
-    # clock over pinned SSH so TLS works before NTP has a chance to synchronize.
-    if kind == "firecracker" and platform.machine() == "aarch64":
-        host_time = int(time.time())
-        sync_clock = (f'guest=$(date +%s) && if [ "$guest" -lt {host_time - 5} ] '
-                      f'|| [ "$guest" -gt {host_time + 5} ]; then sudo -n date -s @{host_time}; fi')
-        ssh(directory, record, sync_clock, timeout=10)
     helper = Path(__file__).with_name("egress-guest.py").read_bytes()
     ssh(directory, record, "sudo -n python3 - --wait-for-cloud-init", input=helper, timeout=600,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -588,6 +589,9 @@ def service_poweroff(directory, record):
 def apply(kind, request):
     action = request["action"]
     machine = {k: request[k] for k in ("id", "name", "resources", "network")}
+    machine["pooled"] = request.get("pooled", False)
+    if machine["pooled"] and machine["name"] != machine["id"].replace("_", "-"):
+        raise ValueError("invalid pool name")
     directory = machine_dir(kind, machine["name"])
     if not re.fullmatch(r"vm[_-][a-f0-9]{16}", machine["id"]):
         raise ValueError("invalid One machine identity")
@@ -599,8 +603,11 @@ def apply(kind, request):
         shutil.rmtree(tomb)
     if directory.exists():
         record = read_json(directory / "record.json")
-        if record["id"] != machine["id"]:
+        if record["id"] != machine["id"] or record.get("pooled", False) != machine["pooled"]:
             raise ValueError("name belongs to a different machine ID")
+        if machine["pooled"] and (record["network"]["ip"] != machine["network"]["ip"] or
+                                  (action == "create" and record["resources"] != machine["resources"])):
+            raise ValueError("pool reservation changed")
     elif action == "create":
         record = create_disk(kind, machine, request["cloud_init"])
     elif action == "delete":
@@ -654,15 +661,21 @@ def ssh_forwarding(record, status):
             set_port(record, False)
 
 
-def sync_keys(kind, machine, keys):
+def sync_keys(kind, machine, keys, activation=None):
     directory = machine_dir(kind, machine["name"])
     record = read_json(directory / "record.json")
     if record["id"] != machine["id"]:
         raise ValueError("guest identity changed")
+    if activation is not None:
+        if (not record.get("pooled") or not machine.get("pooled") or
+                record["network"]["ip"] != machine["network"]["ip"] or record["name"] != machine["name"]):
+            raise ValueError("pool identity changed")
     if any("\n" in k or "\r" in k for k in keys):
         raise ValueError("expected one SSH public key per line")
     # The guest's sshd reads this file for every fresh connection.
     cmd = """sudo -n sh -ec 'umask 077; f=$(mktemp /etc/ssh/one-keys.XXXXXX); trap "rm -f -- \\"$f\\"" EXIT; cat > "$f"; chmod 644 "$f"; mv -f "$f" /etc/ssh/one_authorized_keys'"""
+    if activation is not None:
+        cmd = "sudo -n sh -c " + shlex.quote(activation)
     ssh_forwarding(record, "")
     ssh(directory, record, cmd, input="".join(k+"\n" for k in keys).encode(), timeout=20)
     ssh_forwarding(record, ":ssh" if keys and machine["network"]["ssh_port"] else ":empty")
@@ -698,7 +711,7 @@ def dispatch(req):
         return net
 
     if method == "capabilities":
-        return {"host_enrollment": True}
+        return {"host_enrollment": True, "warm_pool": True}
     if method == "inventory":
         items = inventory(kind)
         for item in items:
@@ -707,26 +720,42 @@ def dispatch(req):
     if method == "plan_network":
         return plan_network(req["public_ip"], req.get("reserved", []), private)
     # A cancelled controller may retry before the old helper has exited.
-    with (BASE / kind / "mutation.lock").open("a") as lock:
+    # Serialize retries per network slot. A refill waiting for cloud-init must
+    # not block activation of another guest. Forwarding has its own lock.
+    machine = req["change"] if method == "apply" else req["machine"]
+    slot = machine["network"].get("slot", 0)
+    if not isinstance(slot, int) or not 0 <= slot <= SLOTS:
+        raise ValueError("invalid network slot")
+    with (BASE / kind / ("mutation-%d.lock" % slot)).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if method == "apply":
             return network(apply(kind, req["change"]))
-        if method in ("host_key", "host_certificate"):
+        if method in ("host_key", "host_certificate", "warm_ssh"):
             machine = req["machine"]
             directory = machine_dir(kind, machine["name"])
             record = read_json(directory / "record.json")
             if record["id"] != machine["id"] or record["network"]["ip"] != machine["network"]["ip"]:
                 raise ValueError("guest identity changed")
-            if method == "host_key":
+            if method in ("host_key", "warm_ssh"):
                 address, key = (directory / "known_hosts").read_text().split(" ", 1)
                 if address != record["network"]["ip"]:
                     raise ValueError("invalid provisioned host key")
+                if method == "warm_ssh":
+                    if (not private or not record.get("pooled") or not machine.get("pooled")
+                            or record["name"] != machine["name"] or record["resources"] != machine["resources"]):
+                        raise ValueError("invalid private pool guest")
+                    # No published port. The controller authenticates directly
+                    # with the existing per-disk management identity.
+                    ssh_forwarding(record, ":empty")
+                    return {"host_key": key, "identity": str(directory / "management")}
                 return key
             ssh(directory, record, "sudo -n sh -c " + shlex.quote(req["script"]),
                 input=req["certificate"].encode(), timeout=20)
             return {}
         if method == "sync_egress":
             return sync_egress(kind, req["machine"], req["egress"])
+        if method == "activate_warm":
+            return sync_keys(kind, req["machine"], req["keys"], req["script"])
         if method == "sync_keys":
             return sync_keys(kind, req["machine"], req["keys"])
     raise ValueError("unknown method")

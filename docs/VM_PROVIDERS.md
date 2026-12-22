@@ -1,12 +1,13 @@
 # Adding a VM provider
 
-One selects one provider per host. Run `one providers` for the drivers available on your workstation. The first `one up NAME --host ... --domain ... --provider NAME` enrolls the host and creates its first VM. The fleet database records the provider and checks it at startup.
+One selects one provider per host. Run `one providers` for the drivers available on your workstation. The first `one up NAME --config fleet.json` or `one up NAME --host ... --domain ... --provider NAME` enrolls the host and creates its first VM. The fleet database records the provider and checks it at startup.
 
 | Provider | Guest runtime | Host setup |
 | --- | --- | --- |
 | `incus` (default) | Incus-managed KVM VM | Incus profile, storage pool, bridge |
 | `firecracker` | Firecracker microVM with jailer | KVM, TAP, systemd, pinned Firecracker release |
 | `qemu` | Native QEMU system emulator with KVM | KVM, TAP, systemd, distribution QEMU |
+| `vz` | Debian arm64 via Apple Virtualization and Lima | [macOS deployment](MACOS.md) using `one up` with `--provider vz` |
 | `demo` | Local simulation | `one serve --demo` or `make dev` |
 
 Firecracker and QEMU share the [Linux executable driver](../installer/linuxvm/driver.py). The installer checks SHA-256 digests for a matching Ubuntu 24.04 kernel, initrd, and cloud image. Each VM gets a persistent sparse raw disk, NoCloud seed, dedicated runtime UID, and point-to-point TAP. The host chooses a free /23 at installation and gives each VM a /30 using a persistent network slot. Only direct and migration modes publish an SSH port. Both drivers keep new inbound SSH connections closed during boot and key synchronization. In those two modes they forward SSH when the fleet has approved keys. A private management key and pinned guest host key let the controller wait for cloud-init, update the fleet allowlist, and shut down the guest. Restart and stopped resize preserve the disk. The public gateway, DNS, TLS and login policy are shared across providers.
@@ -15,7 +16,13 @@ Host runtime records, disk images and management keys live under `/var/lib/one-v
 
 ## Hostname SSH
 
-The built-ins implement `provider.HostEnrollment`. Incus checks `user.one.id` before reading the public host key or installing the signed certificate through its guest agent. Bundled TAP drivers advertise `host_enrollment` through `capabilities`, read the pinned provisioning key through `host_key` and install the public certificate through `host_certificate` over their private management connection. A private network has an IPv4 address, an empty SSH host and port zero. TAP reservations persist `slot` as a one-based index. Generic v1 packages retain direct mode. See [SSH operations](SSH.md).
+The VM runtimes implement `provider.HostEnrollment`. VZ verifies a per-machine proof from the seed disk against the Ed25519 SSH handshake before signing the host key. A guest-local IPv4 alias lets One reach the app through a private management connection. Incus checks `user.one.id` before reading the public host key or installing the signed certificate through its guest agent. Bundled TAP drivers advertise `host_enrollment` through `capabilities`, read the pinned provisioning key through `host_key` and install the public certificate through `host_certificate` over their private management connection. A private network has an IPv4 address, an empty SSH host and port zero. TAP reservations persist `slot` as a one-based index. Generic v1 packages retain direct mode. See [SSH operations](SSH.md).
+
+## Prebooted guests
+
+The four bundled VM runtimes support [`warm_pool`](DEPLOYMENT.md#faster-vm-creation). The controller reserves each spare’s identity, resources and private network in SQLite. Assigning a spare, recording its fleet name and queuing the create operation commit atomically. On recovery the controller starts only the assigned disk. The internal Linux runtime name stays fixed so resize, SSH enrollment and credential synchronization continue to address that disk.
+
+The bundled TAP drivers advertise `warm_pool` in `capabilities`. For tunnel mode, `warm_ssh` returns the pinned host key and the path to the local management identity after verifying the pool marker and machine record. The controller opens a private SSH session before assignment. The `activate_warm` method handles direct port publication and recovery without a cached session. Incus uses its guest agent for activation. Third-party v1 packages and the simulator do not implement the warm pool.
 
 ## Add a provider without rebuilding One
 

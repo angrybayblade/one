@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 const ProtocolVersion = 1
@@ -148,6 +152,64 @@ func (d managedTAPExecutable) InstallCertificate(ctx context.Context, m Machine,
 	return d.call(ctx, Request{Method: "host_certificate", Machine: &m, Certificate: cert, Script: InstallHostCertificate}, &struct{}{})
 }
 
+// WarmSSH prepares the existing restricted management channel before a
+// tunnel-only guest is assigned. The private key stays on the local host.
+func (d managedTAPExecutable) WarmSSH(ctx context.Context, m Machine) (*ssh.Client, string, error) {
+	var credentials struct {
+		HostKey  string `json:"host_key"`
+		Identity string `json:"identity"`
+	}
+	if !d.base.Private || !m.Pooled || m.SSHPort != 0 {
+		return nil, "", errors.New("expected a private pool guest")
+	}
+	if err := d.call(ctx, Request{Method: "warm_ssh", Machine: &m}, &credentials); err != nil {
+		return nil, "", err
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(credentials.HostKey))
+	if err != nil || pub.Type() != ssh.KeyAlgoED25519 {
+		return nil, "", errors.New("invalid provisioned guest host key")
+	}
+	raw, err := os.ReadFile(credentials.Identity)
+	if err != nil {
+		return nil, "", err
+	}
+	signer, err := ssh.ParsePrivateKey(raw)
+	if err != nil {
+		return nil, "", err
+	}
+	address := net.JoinHostPort(m.IP, "22")
+	sock, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, "", err
+	}
+	stop := context.AfterFunc(ctx, func() { sock.Close() })
+	defer stop()
+	sock.SetDeadline(time.Now().Add(10 * time.Second))
+	conn, ch, req, err := ssh.NewClientConn(sock, address, &ssh.ClientConfig{User: "fleet", HostKeyCallback: ssh.FixedHostKey(pub), HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}})
+	if err != nil {
+		sock.Close()
+		return nil, "", err
+	}
+	sock.SetDeadline(time.Time{})
+	return ssh.NewClient(conn, ch, req), credentials.HostKey, nil
+}
+
+func (d managedTAPExecutable) ActivateWarm(ctx context.Context, m Machine, script string, keys []string) error {
+	return d.call(ctx, Request{Method: "activate_warm", Machine: &m, Script: script, Keys: keys}, &struct{}{})
+}
+
+func (d managedTAPExecutable) CheckWarmPool(ctx context.Context) error {
+	var caps struct {
+		Warm bool `json:"warm_pool"`
+	}
+	if err := d.call(ctx, Request{Method: "capabilities"}, &caps); err != nil {
+		return err
+	}
+	if !caps.Warm {
+		return errors.New("upgrade the installed VM driver before enabling warm_pool")
+	}
+	return nil
+}
 func (d managedTAPExecutable) CheckEnrollment(ctx context.Context) error {
 	var caps struct {
 		Enrollment bool `json:"host_enrollment"`
