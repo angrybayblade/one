@@ -100,7 +100,9 @@ func (a APIClient) call(ctx context.Context, method, path string, in, out any, h
 			req.Header.Add(key, v)
 		}
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Profile.Token)
+	if a.Profile.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.Profile.Token)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	client := http.Client{Timeout: 30 * time.Second}
 	if a.Client != nil {
@@ -160,23 +162,35 @@ func profilePath() string {
 	}
 	return filepath.Join(dir, "one", "profile.json")
 }
-func readProfile() (Profile, error) {
+func savedProfile() (Profile, error) {
 	var p Profile
 	b, e := os.ReadFile(profilePath())
 	if e != nil {
 		return p, e
 	}
 	e = json.Unmarshal(b, &p)
-	if endpoint := os.Getenv("ONE_ENDPOINT"); endpoint != "" {
-		if strings.TrimRight(endpoint, "/") != strings.TrimRight(p.Endpoint, "/") {
-			p.TLSRoot = ""
-		}
-		p.Endpoint = endpoint
-	}
-	if token := os.Getenv("ONE_TOKEN"); token != "" {
-		p.Token = token
-	}
 	return p, e
+}
+func readProfile() (Profile, error) {
+	p, err := savedProfile()
+	if err != nil {
+		return Profile{}, err
+	}
+	// Never send a saved credential to a different controller or silently
+	// apply an ambient token to the next profile after a browser login.
+	if endpoint := strings.TrimRight(os.Getenv("ONE_ENDPOINT"), "/"); endpoint != "" {
+		token := os.Getenv("ONE_TOKEN")
+		if endpoint != strings.TrimRight(p.Endpoint, "/") {
+			if token == "" {
+				return Profile{}, errors.New("changing ONE_ENDPOINT requires a matching ONE_TOKEN")
+			}
+			p = Profile{Endpoint: endpoint}
+		}
+		if token != "" {
+			p.Token = token
+		}
+	}
+	return p, nil
 }
 func saveProfile(p Profile) error {
 	path := profilePath()
@@ -210,7 +224,8 @@ one up NAME [--config FILE] [--host user@IP --domain example.com --dns NAME --pr
             [--cpu 1 --memory 1GiB --disk 10GiB --key ~/.ssh/id_ed25519.pub]
             [--yes | --skip-ssh-key] [--ssh-mode tunnel|direct|migration]
 one serve [--provider NAME | --demo] [--listen 127.0.0.1:7080 --data .one --assets web/out]
-          [--dev-ui http://127.0.0.1:3001 [--dev-login]]
+          [--dev-ui http://127.0.0.1:3001 [--dev-login]] [--management-ssh IP:PORT]
+one login one.example.com [--key PATH] [--no-browser]
 one login --endpoint https://one.example.com [--key PATH] [--no-browser]
           [--skip-ssh-key] [--token-env ONE_TOKEN]
 one update [--host HOST | --config FILE | --self] [--check] [--version X.Y.Z | --bundle DIR [--allow-unsigned]]
@@ -368,20 +383,45 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	case "login":
 		f := flag.NewFlagSet("login", flag.ContinueOnError)
 		endpoint := f.String("endpoint", "", "dashboard HTTPS URL")
-		tokenEnv := f.String("token-env", "ONE_TOKEN", "environment variable holding API token")
+		tokenEnv := f.String("token-env", "", "environment variable holding API token")
 		keyPath := f.String("key", "", "local SSH public key path")
 		f.Bool("yes", false, "accepted for compatibility with noninteractive login")
 		skip := f.Bool("skip-ssh-key", false, "log in without registering SSH access")
 		noBrowser := f.Bool("no-browser", false, "print the approval link without opening a browser")
-		if e := f.Parse(args[1:]); e != nil {
+		opts := args[1:]
+		var address string
+		if len(opts) > 0 && !strings.HasPrefix(opts[0], "-") {
+			address, opts = opts[0], opts[1:]
+		}
+		if e := f.Parse(opts); e != nil {
 			return e
 		}
+		if address == "" && f.NArg() == 1 {
+			address = f.Arg(0)
+		} else if f.NArg() != 0 {
+			return errors.New("supply a single dashboard hostname")
+		}
+		if address != "" {
+			if *endpoint != "" {
+				return errors.New("choose a hostname or --endpoint")
+			}
+			if !strings.Contains(address, "://") {
+				address = "https://" + address
+			}
+			*endpoint = address
+		}
 		u, e := url.Parse(*endpoint)
-		if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))) {
+		if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))) {
 			return errors.New("supply an HTTPS dashboard endpoint (loopback HTTP is allowed for demo)")
 		}
-		p := Profile{Endpoint: *endpoint, Token: os.Getenv(*tokenEnv)}
-		if previous, err := readProfile(); err == nil && strings.TrimRight(previous.Endpoint, "/") == strings.TrimRight(p.Endpoint, "/") {
+		p := Profile{Endpoint: *endpoint}
+		if *tokenEnv != "" {
+			p.Token = os.Getenv(*tokenEnv)
+			if p.Token == "" {
+				return fmt.Errorf("token variable %q is empty or unset", *tokenEnv)
+			}
+		}
+		if previous, err := savedProfile(); err == nil && strings.TrimRight(previous.Endpoint, "/") == strings.TrimRight(p.Endpoint, "/") {
 			p.Identity = previous.Identity
 			p.TLSRoot = previous.TLSRoot
 		}
@@ -554,8 +594,11 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		}
 		profileErr = nil
 	}
-	if profileErr != nil {
+	if errors.Is(profileErr, os.ErrNotExist) {
 		return errors.New("no profile; run one up with --host and --domain, or one login")
+	}
+	if profileErr != nil {
+		return profileErr
 	}
 	a := APIClient{Profile: p}
 	if p.TLSRoot != "" {
@@ -921,6 +964,7 @@ func serveCLI(ctx context.Context, args []string, errOut io.Writer) error {
 	config := f.String("config", "", "configuration file")
 	providerName := f.String("provider", "", "VM provider")
 	demo := f.Bool("demo", false, "simulation")
+	management := f.String("management-ssh", "", "private SSH management listener IP:PORT")
 	listen := f.String("listen", "127.0.0.1:7080", "loopback listener")
 	data := f.String("data", ".one", "state directory")
 	assets := f.String("assets", "web/out", "dashboard static export")
@@ -954,6 +998,9 @@ func serveCLI(ctx context.Context, args []string, errOut io.Writer) error {
 	}
 	if !strings.HasPrefix(c.Listen, "127.0.0.1:") {
 		return errors.New("controller must listen on 127.0.0.1")
+	}
+	if *management != "" {
+		c.ManagementSSH = *management
 	}
 	c.DevUI = *devUI
 	c.DevLogin = *devLogin

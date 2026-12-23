@@ -153,7 +153,7 @@ export function OwnerAuth({ session, claimPage = false, manage, onDone }: {
       {change && <p>{change.action === "regenerate" ? "Verifying a factor will invalidate all previous codes and issue eight new ones." :
         change.action === "add" ? "Confirm your password and an existing factor to add a passkey or replace your authenticator." :
         "Once you verify a factor, the selected method will no longer work for sign-in."}</p>}
-      {claiming && <p>{recovering ? "Choose a new password and set up a new factor. Completing setup replaces all factors and recovery codes, signs out all browsers and revokes CLI and API tokens. SSH keys stay authorized." : fresh ? "Choose an owner password, then verify a second factor." : "Enter your existing owner password, then enroll a second factor."}</p>}
+      {claiming && <p>{recovering ? "Choose a new password and set up a new factor. Completing setup replaces all factors and recovery codes, signs out all browsers and revokes CLI and API tokens. SSH management approvals are revoked. Guest SSH keys stay authorized." : fresh ? "Choose an owner password, then verify a second factor." : "Enter your existing owner password, then enroll a second factor."}</p>}
       <form onSubmit={e => submit(e, async data => {
         const password = String(data.get("password") ?? "");
         if (fresh && (Array.from(password).length < 12 || new TextEncoder().encode(password).length > 72)) throw new Error("Use at least 12 characters and at most 72 UTF-8 bytes.");

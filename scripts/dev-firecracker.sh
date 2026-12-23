@@ -29,6 +29,10 @@ esac
 case "$1" in
     prepare|tunnel) port "${3:-}" && [ "$2" != "$3" ] || { echo 'Invalid frontend port.' >&2; exit 2; } ;;
 esac
+management=${ONE_DEV_MANAGEMENT_PORT:-}
+if [ -n "$management" ]; then
+    port "$management" || { echo 'Invalid SSH management port.' >&2; exit 2; }
+fi
 case "$1" in
     boot) boot ;;
     prepare)
@@ -51,13 +55,19 @@ case "$1" in
         fi
         COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist/one-dev-linux installer/linuxvm/driver.py installer/egress-guest.py installer/setup-firewall.sh installer/ssh-gateway.sh scripts/dev-firecracker-host.sh |
             remote 'sudo tar --touch -xf - -C /var/lib/one-dev/stage'
-        # shellcheck disable=SC2029 # All four arguments are validated above.
-        remote "sudo sh /var/lib/one-dev/stage/scripts/dev-firecracker-host.sh $2 $3 $4 $pool"
+        # shellcheck disable=SC2029 # All arguments are validated above.
+        remote "sudo sh /var/lib/one-dev/stage/scripts/dev-firecracker-host.sh $2 $3 $4 $pool $management"
         ;;
     tunnel)
+        api=$2
+        web=$3
+        set --
+        if [ -n "$management" ]; then
+            set -- -L "127.0.0.1:$management:127.0.0.1:$management"
+        fi
         exec ssh -NT -F "$ssh_config" -S none -o ControlMaster=no -o ForwardAgent=no -o ExitOnForwardFailure=yes \
             -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-            -L "127.0.0.1:$2:127.0.0.1:$2" -R "127.0.0.1:$3:127.0.0.1:$3" "lima-$name"
+            "$@" -L "127.0.0.1:$api:127.0.0.1:$api" -R "127.0.0.1:$web:127.0.0.1:$web" "lima-$name"
         ;;
     login)
         umask 077
@@ -80,11 +90,11 @@ case "$1" in
         token=$(remote 'sudo cat /var/lib/one-dev/bootstrap.json' | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).token')
         if [ ! -f "$state/profile.json" ] && [ -f "$state/id_ed25519.pub" ]; then
             ONE_ENDPOINT="$endpoint" ONE_TOKEN="$token" ONE_PROFILE="$PWD/$state/profile.json" \
-                dist/one-dev login --endpoint "$endpoint" --key "$PWD/$state/id_ed25519.pub" --yes
+                dist/one-dev login --endpoint "$endpoint" --token-env ONE_TOKEN --key "$PWD/$state/id_ed25519.pub" --yes
         else
             # Port overrides follow the running preview without changing SSH access.
             ONE_ENDPOINT="$endpoint" ONE_PROFILE="$PWD/$state/profile.json" ONE_TOKEN="$token" \
-                dist/one-dev login --endpoint "$endpoint" --skip-ssh-key
+                dist/one-dev login --endpoint "$endpoint" --token-env ONE_TOKEN --skip-ssh-key
         fi
         ;;
     claim) remote 'sudo /opt/one/current/one claim --config /etc/one/config.json' ;;

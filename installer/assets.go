@@ -28,3 +28,6 @@ var InstallDarwin []byte
 
 //go:embed update.sh
 var Update []byte
+
+//go:embed cli.sh
+var CLI []byte

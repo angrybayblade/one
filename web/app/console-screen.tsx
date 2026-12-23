@@ -121,16 +121,19 @@ export type Key = {
   public_key: string;
   fingerprint?: string;
 };
-export type Token = { key_id?: string; id: string; name: string; expires: string };
+export type Token = { kind?: string; key_id?: string; id: string; name: string; expires: string };
 export type Gateway = {
   mode: "direct" | "migration" | "tunnel";
   available: boolean;
   authority: string;
-  sessions: { id: string; machine: string; device: string; credential: string; started: string }[];
+  sessions: { id: string; management?: boolean; machine: string; device: string; credential: string; started: string }[];
   events: { machine: string; device: string; event: string; time: string }[];
   last: Record<string, string>;
 };
 type Host = {
+  management_ssh?: string;
+  management_fingerprint?: string;
+  management_error?: string;
   version: string;
   provider: string;
   provider_label: string;
@@ -407,7 +410,7 @@ function ResourceFields({
 }
 
 function DeviceApproval({ done, hostnameSSH }: { done: () => void; hostnameSSH: boolean }) {
-  type Device = { name: string; fingerprint: string; status: string; expires: string; created: string; request_ip: string };
+  type Device = { management?: boolean; name: string; fingerprint: string; status: string; expires: string; created: string; request_ip: string };
   const [device, setDevice] = useState<Device | null>(null);
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
@@ -418,7 +421,7 @@ function DeviceApproval({ done, hostnameSSH }: { done: () => void; hostnameSSH: 
     e.preventDefault();
     setWorking(true);
     setError("");
-    const normalized = code.trim().toUpperCase().replace(/^([A-F0-9]{4})-?([A-F0-9]{4})$/, "$1-$2");
+    const normalized = code.trim().toUpperCase().replaceAll("-", "").replace(/(.{4})(?=.)/g, "$1-");
     try {
       const result = await api<Device>("/device/request", "POST", { user_code: normalized });
       setNow(Date.now());
@@ -436,7 +439,7 @@ function DeviceApproval({ done, hostnameSSH }: { done: () => void; hostnameSSH: 
       () => {
         setExpired(true);
         setError(
-          "This request has expired. Run one login again to get a new code.",
+          "This request expired. Reconnect from your terminal for a new code.",
         );
       },
       Math.max(0, Date.parse(device.expires) - Date.now()),
@@ -450,6 +453,7 @@ function DeviceApproval({ done, hostnameSSH }: { done: () => void; hostnameSSH: 
     try {
       const result = await api<{ status: string }>("/device/approve", "POST", {
         user_code: code,
+        ...(device?.management ? { management: true } : {}),
         approve,
       });
       setDevice((current) => current && { ...current, status: result.status });
@@ -488,9 +492,9 @@ function DeviceApproval({ done, hostnameSSH }: { done: () => void; hostnameSSH: 
           <form onSubmit={review}>
             <label htmlFor="approval-code">Code from your terminal</label>
             <input id="approval-code" className="device-code" autoComplete="off" spellCheck={false}
-              placeholder="ABCD-1234" pattern="[A-Fa-f0-9]{4}-?[A-Fa-f0-9]{4}" maxLength={9}
+              placeholder="ABCD-1234" pattern="[A-Fa-f0-9]{4}(-?[A-Fa-f0-9]{4}){1,2}" maxLength={14}
               value={code} onChange={e => setCode(e.target.value)} required />
-            <p className="muted small">Use the code printed by the <code>one login</code> command you started.</p>
+            <p className="muted small">Only enter a code from a One login or SSH session you started.</p>
             <div className="modal-actions"><Button disabled={working}>Review request</Button></div>
           </form>
         )}
@@ -505,8 +509,9 @@ function DeviceApproval({ done, hostnameSSH }: { done: () => void; hostnameSSH: 
               </>
             )}
             <p className="muted small">
-              Approving grants this computer control of your fleet
-              {device.fingerprint ? " and SSH access with sudo on every machine" : ""}.
+              {device.management
+                ? "Check the fingerprint against your local key. Approval lets this key manage and permanently delete machines over SSH for one year. Guest shell access is separate."
+                : <>Approving grants this computer control of your fleet{device.fingerprint ? " and SSH access with sudo on every machine" : ""}.</>}
             </p>
             <div className="modal-actions">
               <Button
@@ -529,10 +534,10 @@ function DeviceApproval({ done, hostnameSSH }: { done: () => void; hostnameSSH: 
         {decided && (
           <p role="status">
             {device?.status === "approved"
-              ? hostnameSSH && device.fingerprint
+              ? device.management ? "Return to your terminal to manage machines." : hostnameSSH && device.fingerprint
                 ? "Return to your terminal to choose whether One can update ~/.ssh/config for hostname SSH. You can also run one ssh-config install later."
                 : "Return to your terminal. Your CLI will finish signing in automatically."
-              : "This request was denied. The CLI has not received access."}
+              : "This request was denied."}
           </p>
         )}
         {(decided || !!error) && (
@@ -855,7 +860,12 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
   const endpoint = window.location.hostname === "one.localhost"
     ? `http://127.0.0.1:${window.location.port}`
     : window.location.origin;
-  const loginCommand = `one login --endpoint ${endpoint}`;
+  const loginCommand = endpoint.startsWith("https://")
+    ? `one login ${window.location.host}` : `one login --endpoint ${endpoint}`;
+  const [sshAddress, sshPort] = host?.management_ssh?.split(":") ?? [];
+  const managementCommand = sshAddress && !host?.management_error && host?.management_fingerprint
+    ? `ssh ${sshPort === "22" ? "" : `-p ${sshPort} `}${sshAddress === host?.public_ip ? window.location.hostname : sshAddress}`
+    : undefined;
   return (
     <div className="app-shell">
       <a
@@ -1523,15 +1533,17 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                     <h2><Terminal size={16} />SSH gateway</h2>
                     <span className="muted small">
                       {gateway.mode === "direct" ? "Direct SSH" : <>
-                        {gateway.mode === "migration" ? "Migration" : "Tunnel"} · {gateway.available ? "Online" : "Offline"} · {gateway.sessions.length} active
+                        {gateway.mode === "migration" ? "Migration" : "Tunnel"} · {gateway.available ? "Online" : "Offline"}
                       </>}
+                      {(gateway.mode !== "direct" || gateway.sessions.length > 0) && <> · {gateway.sessions.length} active</>}
                     </span>
                   </div>
+                  {host?.management_error && <p className="section-description" role="alert">{host.management_error}</p>}
                   {gateway.sessions.map((connection) => (
                     <div className="credential-row" key={connection.id}>
                       <Terminal size={16} />
                       <div>
-                        <strong>{connection.machine}</strong>
+                        <strong>{connection.management ? "SSH management" : connection.machine}</strong>
                         <small>{tokens.find(t => t.id === connection.credential)?.name || "Approved device"} · {Math.max(0, Math.floor((Date.now() - Date.parse(connection.started)) / 60000))} min</small>
                       </div>
                       <button className="access-button" onClick={async () => {
@@ -1578,6 +1590,10 @@ export function ConsoleScreen({ tab, claimPage = false }: { tab: Tab | "machine"
                 session={session}
                 guestGrants={host ? !!host.credential_egress : undefined}
                 loginCommand={loginCommand}
+                managementError={host?.management_error}
+                managementCommand={managementCommand}
+                managementFingerprint={host?.management_fingerprint}
+                installCommand={endpoint.startsWith("https://") ? `curl -qfsSL --proto '=https' --proto-redir '=https' ${endpoint}/install.sh | sh` : undefined}
                 refresh={load}
                 refreshSession={async () => setSession(await api<Session>("/session"))}
                 onNotice={setNotice}

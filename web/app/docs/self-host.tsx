@@ -86,7 +86,7 @@ export const selfHost: Guide = {
         <h3>Recover owner access</h3>
         <p>If you lose a device, use another enrolled method or a recovery code to sign in. To change a factor, you’ll need to verify again with a fresh code or passkey. If you forget your password or have no usable method left, connect to the Linux host over SSH as an administrator.</p>
         <Commands where="Linux host · SSH session">{"sudo /opt/one/current/one reset-owner"}</Commands>
-        <p>Keep the link private. Open it within 15 minutes, choose a new password and verify a new factor. Running the command again cancels the previous link. Completing setup replaces all factors and codes, signs out browsers and revokes CLI and API tokens. Save the new codes, sign in again and reconnect the CLI. SSH keys stay authorized until you remove them in Settings.</p>
+        <p>Keep the link private. Open it within 15 minutes, choose a new password and verify a new factor. Running the command again cancels the previous link. Completing setup replaces all factors and codes, signs out browsers and revokes CLI and API tokens. Save the new codes, sign in again and reconnect the CLI. SSH management approvals are revoked. Guest SSH keys stay authorized until removed in Settings.</p>
       </>,
       expect: "Your browser shows the Machines page and your first machine. Use the same signed-in browser to open its private app.",
       trouble: <>If your claim expired, SSH into the host and run <code>sudo /opt/one/current/one claim</code>. Open the new URL. On an upgrade from password-only sign-in, use this same command and enter your existing password. If authenticator codes fail, enable automatic time on your device and try the next code.</>,

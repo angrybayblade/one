@@ -147,6 +147,10 @@ func (s *Server) deviceInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if req := s.management[strings.ToUpper(strings.TrimSpace(input.UserCode))]; req != nil && time.Now().Before(req.Expires) {
+		respond(w, 200, map[string]any{"management": true, "name": "SSH management", "fingerprint": req.Fingerprint, "expires": req.Expires, "created": req.Created, "request_ip": req.RequestIP, "status": req.Status})
+		return
+	}
 	d, err := s.findDevice(input.UserCode)
 	if err != nil {
 		fail(w, 410, errors.New("device request expired or was already used"))
@@ -168,8 +172,9 @@ func (s *Server) deviceInfo(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) deviceApprove(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		UserCode string `json:"user_code"`
-		Approve  bool   `json:"approve"`
+		UserCode   string `json:"user_code"`
+		Approve    bool   `json:"approve"`
+		Management bool   `json:"management,omitempty"`
 	}
 	if !decode(w, r, &input) {
 		return
@@ -179,6 +184,29 @@ func (s *Server) deviceApprove(w http.ResponseWriter, r *http.Request) {
 	// Even an existing API credential cannot silently enroll another device.
 	if !s.ownerSession(r) {
 		fail(w, 403, errors.New("owner browser approval is required"))
+		return
+	}
+	if input.Management {
+		req := s.management[strings.ToUpper(strings.TrimSpace(input.UserCode))]
+		if req == nil || req.Status != "pending" || !time.Now().Before(req.Expires) {
+			fail(w, 410, errors.New("SSH request expired or already used"))
+			return
+		}
+		var grant Credential
+		if input.Approve {
+			_, grant = newCredential(managementKind, req.Fingerprint, "", 365*24*time.Hour, "")
+			grant.ID = req.ID
+			if err := s.Engine.Store.Put("credential", grant.ID, grant); err != nil {
+				fail(w, 500, err)
+				return
+			}
+			req.Status = "approved"
+		} else {
+			req.Status = "denied"
+		}
+		req.grant = grant
+		close(req.done)
+		respond(w, 200, map[string]string{"status": req.Status})
 		return
 	}
 	d, err := s.findDevice(input.UserCode)

@@ -30,17 +30,18 @@ import (
 // InstallOptions describes a deployment. Consent and local key selection
 // always come from the invoking workstation, never from a deployment file.
 type InstallOptions struct {
-	WarmPool     *WarmPoolConfig `json:"warm_pool,omitempty"`
-	Host         string          `json:"host"`
-	Domain       string          `json:"domain"`
-	Provider     string          `json:"provider"`
-	PublicIP     string          `json:"public_ip"`
-	HTTPSPort    int             `json:"https_port"`
-	DNSProvider  string          `json:"dns_provider"`
-	SSHMode      string          `json:"ssh_mode"`
-	Bundle       string          `json:"bundle"`
-	KeyPath      string          `json:"-"`
-	Yes, SkipKey bool            `json:"-"`
+	ManagementSSH string          `json:"management_ssh,omitempty"`
+	WarmPool      *WarmPoolConfig `json:"warm_pool,omitempty"`
+	Host          string          `json:"host"`
+	Domain        string          `json:"domain"`
+	Provider      string          `json:"provider"`
+	PublicIP      string          `json:"public_ip"`
+	HTTPSPort     int             `json:"https_port"`
+	DNSProvider   string          `json:"dns_provider"`
+	SSHMode       string          `json:"ssh_mode"`
+	Bundle        string          `json:"bundle"`
+	KeyPath       string          `json:"-"`
+	Yes, SkipKey  bool            `json:"-"`
 }
 
 func (o *InstallOptions) loadDefaults(filename string) error {
@@ -58,6 +59,7 @@ func (o *InstallOptions) loadDefaults(filename string) error {
 	if dec.Decode(new(any)) != io.EOF {
 		return errors.New("expected a single deployment config object")
 	}
+	o.ManagementSSH = cmp.Or(o.ManagementSSH, d.ManagementSSH)
 	o.WarmPool = cmp.Or(o.WarmPool, d.WarmPool)
 	o.Host = cmp.Or(o.Host, d.Host)
 	o.Domain = cmp.Or(o.Domain, d.Domain)
@@ -106,7 +108,10 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	if !sshTarget.MatchString(o.Host) || !ValidDomain(o.Domain) {
 		return p, errors.New("invalid SSH destination or domain")
 	}
-	c := Config{WarmPool: o.WarmPool, SSHMode: o.SSHMode, Provider: o.Provider, DNSProvider: o.DNSProvider, Domain: o.Domain, Reserve: Resources{CPU: 1, Memory: 2048, Disk: 10}}
+	if err := validateManagement(o.ManagementSSH); err != nil {
+		return p, err
+	}
+	c := Config{ManagementSSH: o.ManagementSSH, WarmPool: o.WarmPool, SSHMode: o.SSHMode, Provider: o.Provider, DNSProvider: o.DNSProvider, Domain: o.Domain, Reserve: Resources{CPU: 1, Memory: 2048, Disk: 10}}
 	def, err := c.selectProvider()
 	if err != nil {
 		return p, err

@@ -304,7 +304,7 @@ func TestDeviceTokenApexLogin(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
 	})
-	err = RunCLI(t.Context(), []string{"login", "--endpoint", prev.Endpoint, "--key", i.Path + ".pub"}, io.Discard, io.Discard)
+	err = RunCLI(t.Context(), []string{"login", "--endpoint", prev.Endpoint, "--token-env", "ONE_TOKEN", "--key", i.Path + ".pub"}, io.Discard, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

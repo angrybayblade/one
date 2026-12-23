@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const port = Number(process.env.ONE_PORT || 7080);
 const uiPort = Number(process.env.ONE_DEV_PORT || 3001);
+const managementPort = Number(process.env.ONE_DEV_MANAGEMENT_PORT || 0);
 const providerFile = resolve(root, ".one/dev-provider");
 let provider = process.env.ONE_DEV_PROVIDER;
 if (!provider) {
@@ -106,6 +107,13 @@ async function ready(url, child) {
   throw Error(`Timed out waiting for ${url}`);
 }
 try {
+  if (process.env.ONE_DEV_MANAGEMENT_PORT) {
+    if (String(managementPort) !== process.env.ONE_DEV_MANAGEMENT_PORT ||
+        !Number.isInteger(managementPort) || managementPort < 1024 ||
+        managementPort > 65535 || [port, uiPort].includes(managementPort))
+      throw Error("Choose a distinct ONE_DEV_MANAGEMENT_PORT between 1024 and 65535.");
+    await available(managementPort);
+  }
   await available(port);
   await available(uiPort);
   await mkdir(resolve(root, "dist"), { recursive: true });
@@ -138,6 +146,7 @@ try {
         "--listen", `127.0.0.1:${port}`,
         "--data", process.env.ONE_DATA_DIR || ".one",
         "--dev-ui", `http://127.0.0.1:${uiPort}`,
+        ...(managementPort ? ["--management-ssh", `127.0.0.1:${managementPort}`] : []),
         ...(process.env.ONE_DEV_LOGIN === "0" ? [] : ["--dev-login"]),
       ], root, true);
   await ready(`http://127.0.0.1:${port}/api/v1/session`, backend);
@@ -153,6 +162,7 @@ try {
     }
     console.log("Firecracker is ready. CLI profile: .one/firecracker/profile.json");
   }
+  if (managementPort) console.log(`Management SSH: ssh -p ${managementPort} 127.0.0.1`);
   console.log(
     `\nOne developer view: http://127.0.0.1:${port}\nNext.js Fast Refresh is connected to the Go API. Ctrl+C closes the preview.\n`,
   );

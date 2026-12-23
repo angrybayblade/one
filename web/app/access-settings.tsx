@@ -24,6 +24,10 @@ type SettingsProps = {
   session: OwnerSession;
   guestGrants?: boolean;
   loginCommand: string;
+  installCommand?: string;
+  managementCommand?: string;
+  managementError?: string;
+  managementFingerprint?: string;
   refresh: () => Promise<void>;
   refreshSession: () => Promise<void>;
   onNotice: (message: string) => void;
@@ -101,7 +105,9 @@ function FleetAccess({ vms, authority }: { vms: VM[]; authority?: string }) {
 }
 
 export function AccessSettings(props: SettingsProps) {
-  const { keys, gateway, vms, tokens, session, guestGrants, refreshSession, onNotice } = props;
+  const { keys, gateway, vms, session, guestGrants, refreshSession, onNotice } = props;
+  const managers = props.tokens.filter(t => t.kind === "management-ssh");
+  const tokens = props.tokens.filter(t => t.kind !== "management-ssh");
   const [editor, setEditor] = useState<Editor | null>(null);
   const [factor, setFactor] = useState<FactorChange | null>(null);
   const canRemove = (session.passkeys ?? 0) + Number(!!session.totp) > 1;
@@ -111,7 +117,7 @@ export function AccessSettings(props: SettingsProps) {
       <SectionHead number="01" title="SSH access">
         <SectionAction onClick={() => setEditor({ action: "connect" })}>Add device</SectionAction>
       </SectionHead>
-      {!keys.length ? <p className="section-description">No approved devices yet.</p> :
+      {!keys.length ? <p className="section-description">No approved guest keys yet.</p> :
         <Records label="Approved devices" columns={gateway?.authority
           ? ["Device", "Fingerprint", "Last connected", "Sessions"] : ["Device", "Fingerprint"]}>
           {keys.map(key => {
@@ -128,6 +134,14 @@ export function AccessSettings(props: SettingsProps) {
             </tr>;
           })}
         </Records>}
+      {managers.length > 0 && <Records label="SSH management" columns={["Management key", "Expires", "Sessions"]}>
+        {managers.map(token => <tr key={token.id}>
+          <td><code>{token.name}</code></td>
+          <td data-label="Expires">{timestamp(token.expires)}</td>
+          <td data-label="Sessions">{gateway?.sessions?.filter(s => s.management && s.credential === token.id).length ?? 0}</td>
+          <td><RemoveButton label={`Revoke management key ${token.name}`} onClick={() => setEditor({ action: "revoke", token })} /></td>
+        </tr>)}
+      </Records>}
       <FleetAccess vms={vms} authority={gateway?.authority} />
     </SteelPanel>
 
@@ -186,7 +200,7 @@ export function AccessSettings(props: SettingsProps) {
   </>;
 }
 
-function AccessEditor({ editor, edit, gateway, loginCommand, refresh, refreshSession, onNotice }: SettingsProps & {
+function AccessEditor({ editor, edit, gateway, loginCommand, managementCommand, managementError, managementFingerprint, installCommand, refresh, refreshSession, onNotice }: SettingsProps & {
   editor: Editor; edit: (editor: Editor | null) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -197,7 +211,17 @@ function AccessEditor({ editor, edit, gateway, loginCommand, refresh, refreshSes
   if (action === "connect") {
     return <Modal title="Connect this computer" close={close}>
       <div className="access-dialog">
-        <p>Run this command, then approve the code and public key in your browser.</p>
+        {managementError && <p role="alert">{managementError}</p>}
+        {managementCommand && <>
+          <strong>Manage machines with SSH</strong>
+          <div className="code-copy"><code>{managementCommand}</code><Copy value={managementCommand} label="Copy management SSH command" /></div>
+          <small>Host key <code className="device-fingerprint">{managementFingerprint}</code></small>
+        </>}
+        {installCommand && <>
+          <strong>Install the CLI</strong>
+          <div className="code-copy"><code>{installCommand}</code><Copy value={installCommand} label="Copy CLI installer" /></div>
+        </>}
+        <p>Sign in to the CLI and approve the code in your browser.</p>
         <div className="code-copy"><code>{loginCommand}</code><Copy value={loginCommand} label="Copy CLI login command" /></div>
         {gateway?.authority && <p>Return to the terminal to enable hostname SSH, or run <code>one ssh-config install</code> later.</p>}
         <div className="modal-actions">
@@ -220,7 +244,7 @@ function AccessEditor({ editor, edit, gateway, loginCommand, refresh, refreshSes
 
   const title = {
     key: "Add SSH key", token: "Create token", password: "Change password",
-    logout: "Sign out everywhere", remove: "Remove SSH key", revoke: "Revoke token",
+    logout: "Sign out everywhere", remove: "Remove SSH key", revoke: editor.action === "revoke" && editor.token.kind === "management-ssh" ? "Revoke management key" : "Revoke token",
   }[action];
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -247,7 +271,7 @@ function AccessEditor({ editor, edit, gateway, loginCommand, refresh, refreshSes
         }
         case "revoke":
           await api("/tokens/" + editor.token.id, "DELETE");
-          onNotice("Token revoked.");
+          onNotice(editor.token.kind === "management-ssh" ? "Management key revoked." : "Token revoked.");
           break;
         case "password":
         case "logout": {
@@ -290,7 +314,7 @@ function AccessEditor({ editor, edit, gateway, loginCommand, refresh, refreshSes
       </>}
       {action === "revoke" && <p>Revoke <strong>{editor.token.name}</strong> (expires {timestamp(editor.token.expires)})? It will stop working immediately.</p>}
       {(action === "password" || action === "logout") && <>
-        <p>This signs out all browsers and revokes CLI and API tokens. SSH keys remain authorized.</p>
+        <p>This signs out all browsers, revokes CLI and API tokens, and disconnects SSH management sessions. Guest SSH keys stay authorized. Management keys will need approval again.</p>
         <div className={action === "password" ? "credential-fields" : undefined}>
           <label>Current password<input type="password" name="current_password" autoComplete="current-password" required /></label>
           {action === "password" && <label>New password<input type="password" name="new_password" autoComplete="new-password" required minLength={12} /></label>}

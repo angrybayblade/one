@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 
@@ -332,5 +333,67 @@ func TestKeyRevocationRollsBackTogether(t *testing.T) {
 	}
 	if w := pollTestDevice(s, e, d); w.Code != 410 {
 		t.Fatal("unclaimed approval survived revocation", w.Code)
+	}
+}
+
+func TestLoginHostname(t *testing.T) {
+	t.Setenv("ONE_TOKEN", "test")
+	t.Setenv("ONE_ENDPOINT", "")
+	t.Setenv("ONE_PROFILE", filepath.Join(t.TempDir(), "login.json"))
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = loginTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://one.personal/api/v1/host" {
+			t.Fatal(r.URL)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"domain":"one.personal"}`))}, nil
+	})
+	for _, args := range [][]string{{"login", "one.personal", "--skip-ssh-key", "--token-env", "ONE_TOKEN"}, {"login", "--skip-ssh-key", "--token-env", "ONE_TOKEN", "one.personal"}} {
+		if err := RunCLI(t.Context(), args, io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := readProfile(); err != nil || p.Endpoint != "https://one.personal" {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"login", "http://one.personal"}, {"login", "one.personal", "--endpoint", "https://other.test"}, {"login", "two", "hosts"}, {"login", "foo@one.personal"}, {"login", "one.personal/other"}} {
+		if err := RunCLI(t.Context(), args, io.Discard, io.Discard); err == nil {
+			t.Error(args)
+		}
+	}
+}
+
+func TestLoginDoesNotForwardAmbientToken(t *testing.T) {
+	t.Setenv("ONE_PROFILE", filepath.Join(t.TempDir(), "profile"))
+	t.Setenv("ONE_ENDPOINT", "")
+	t.Setenv("ONE_TOKEN", "unrelated")
+	if err := saveProfile(Profile{Endpoint: "https://one.old", Token: "saved"}); err != nil {
+		t.Fatal(err)
+	}
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	calls := 0
+	http.DefaultTransport = loginTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Path != "/api/v1/device/start" || r.Header.Get("Authorization") != "" {
+			t.Fatal("credential forwarded")
+		}
+		return nil, errors.New("stop after device request")
+	})
+	for _, args := range [][]string{{"login", "one.new", "--skip-ssh-key"}, {"login", "--endpoint", "https://one.new", "--skip-ssh-key"}} {
+		if err := RunCLI(t.Context(), args, io.Discard, io.Discard); err == nil {
+			t.Fatal("unexpected success")
+		}
+	}
+	if calls != 2 {
+		t.Fatal(calls)
+	}
+	if p, err := readProfile(); err != nil || p.Token != "saved" {
+		t.Fatal("unpaired override")
+	}
+	t.Setenv("ONE_ENDPOINT", "https://one.new")
+	t.Setenv("ONE_TOKEN", "")
+	if _, err := readProfile(); err == nil {
+		t.Fatal("saved token crossed endpoints")
 	}
 }

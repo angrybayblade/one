@@ -21,6 +21,28 @@ Once One is running, open **One documentation** in the console footer, or **Setu
 
 On first install, open the private owner claim link printed by `one up`. Set a password, enroll an authenticator app or passkey, and save the single-use recovery codes. [Owner setup](docs/DEPLOYMENT.md) · [Incremental updates and rollback](docs/UPDATES.md)
 
+## Connect to an existing host
+
+**With OpenSSH** — If your operator enabled [SSH management](docs/SSH.md#manage-machines-with-openssh), open **Settings → SSH access → Add device** to find the command and host key fingerprint. For a dedicated listener on port 22, run the following command.
+
+```sh
+ssh one.personal
+```
+
+Approve your key in the browser, then try `help`, `ls` and `up playground`. After approval, `ssh one.personal ls` works too. These commands manage VMs. For a guest shell, use the CLI below.
+
+**With the CLI** — Once a signed GitHub release is published, run these commands against a trusted One dashboard that serves the installer. Replace `one.personal` with your dashboard hostname.
+
+```sh
+curl -qfsSL --proto '=https' --proto-redir '=https' https://one.personal/install.sh | sh
+one login one.personal
+one ssh playground
+```
+
+The [installer](installer/cli.sh) supports Apple silicon and Linux amd64/arm64. It needs curl, gzip, OpenSSL 3 or later (on macOS, `brew install openssl@3`), and on Linux either jq or Python 3. It verifies the signed release index and binary checksum, installs into `~/.local/bin` by default, and saves the release public key for `one update --self`. Add that directory to your PATH. Existing installations are left in place.
+
+The script itself runs with your user permissions. Use a trusted HTTPS source. For a private CA, trust it first or download the script with `curl --cacert /path/to/verified-root.crt`. You can also [inspect the script from the source repository](https://github.com/angrybayblade/one/blob/main/installer/cli.sh) before running it. See [release verification](docs/UPDATES.md#roll-out-a-published-release).
+
 ## Try it locally
 
 Install Go 1.26 or later, Node.js 24 or later with npm, and Make. From a terminal run the following.

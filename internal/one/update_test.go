@@ -604,3 +604,122 @@ func TestReleaseArtifacts(t *testing.T) {
 		})
 	}
 }
+
+// The installer is a standalone POSIX script. Only substitute curl and the
+// published public key. The platform detection and signature checks are real.
+func TestCurlInstaller(t *testing.T) {
+	m := manifestFor(sampleFiles())
+	if m.Platform != "linux-arm64" && m.Platform != "linux-amd64" && m.Platform != "darwin-arm64" {
+		t.Skip("no CLI artifact")
+	}
+	e, s, _ := fixture(t)
+	w := req(s, "GET", "/install.sh", e.Config.Listen, "", nil)
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), installer.CLI) {
+		t.Fatal("wrong installer response")
+	}
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	script := strings.Replace(w.Body.String(), "MCowBQYDK2VwAyEARmuBdjoP9Y7u4/5JiVohNUgp2oSKgs6hINrUl5nX3Es=", strings.Split(string(key), "\n")[1], 1)
+	root := t.TempDir()
+	t.Setenv("ONE_BIN_DIR", root+"/bin")
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", root+"/.config")
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), data, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("curl", []byte(`#!/bin/sh
+set -eu
+while [ "$1" != "-o" ]; do shift; done
+case "$3" in
+    https://github.com/angrybayblade/one/releases/latest/download/one-release.json*) ;;
+    https://github.com/angrybayblade/one/releases/download/"$TEST_VERSION"/one-cli-*.gz) ;;
+    *) exit 1 ;;
+esac
+cp "$HOME/$(basename "$3")" "$2"
+`))
+	index, _ := json.Marshal(releaseIndex{m.Version, map[string]releaseManifest{m.Platform: m}})
+	write("one-release.json.sig", ed25519.Sign(private, index))
+	zip := func(data string) {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		io.WriteString(gz, data)
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		write("one-cli-"+m.Platform+".gz", buf.Bytes())
+	}
+	run := func(want string, success bool) {
+		t.Helper()
+		cmd := exec.Command("sh")
+		cmd.Stdin = strings.NewReader(script)
+		output, err := cmd.CombinedOutput()
+		if bytes.Contains(output, []byte("OpenSSL 3 or newer is required")) && runtime.GOOS == "darwin" {
+			t.Skip(string(output))
+		}
+		if (err == nil) != success || !bytes.Contains(output, []byte(want)) {
+			t.Fatalf("%v %s", err, output)
+		}
+		if !success && want != "already exists" {
+			if _, err = os.Stat(root + "/bin/one"); !os.IsNotExist(err) {
+				t.Fatal("unverified CLI installed")
+			}
+		}
+	}
+	t.Setenv("TEST_VERSION", m.Version)
+	write("one-release.json", append(index, ' '))
+	zip("ok")
+	run("Invalid release signature", false)
+	write("one-release.json", index)
+	zip("bad")
+	run("CLI checksum mismatch", false)
+	zip("ok")
+	run("Installed One 0.10.0", true)
+	run("already exists", false)
+	got, err := os.ReadFile(root + "/bin/one")
+	if err != nil || string(got) != "ok" {
+		t.Fatal("wrong binary", err)
+	}
+	t.Setenv("ONE_RELEASE_PUBLIC_KEY", "")
+	trusted, err := releaseKey()
+	if err != nil || !bytes.Equal(trusted, pub) {
+		t.Fatal("future self-update pin missing", err)
+	}
+	// CI additionally exercises the exact compressed CLI and release index
+	// that will ship, without giving build jobs the production signing key.
+	if dir := os.Getenv("ONE_TEST_RELEASE_DIR"); dir != "" {
+		raw, err := os.ReadFile(filepath.Join(dir, "one-release.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := ed25519.Sign(private, raw)
+		release, err := verifyIndex(pub, raw, sig, os.Getenv("ONE_RELEASE_VERSION"), m.Platform)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := "one-cli-" + m.Platform + ".gz"
+		compressed, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(name, compressed)
+		write("one-release.json", raw)
+		write("one-release.json.sig", sig)
+		t.Setenv("ONE_BIN_DIR", root+"/release-bin")
+		t.Setenv("TEST_VERSION", release.Version)
+		run("Installed One "+release.Version, true)
+		if err := checkCandidate(t.Context(), root+"/release-bin/one", release); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -20,24 +20,30 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"metalfleet/installer"
+
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 )
 
 type Server struct {
-	ssh            sshHub
-	Engine         *Engine
-	mux            *http.ServeMux
-	egressWake     chan struct{}
-	devSession     string // scoped to the lifetime of this preview process
-	mu             sync.Mutex
-	attempts       map[string][]time.Time
-	nextSweep      time.Time
-	staticHashes   map[string]string
-	loginBudget    []time.Time
-	nextSlowLogin  time.Time
-	nextOwnerRetry time.Time
-	flows          map[string]*factorFlow
+	management            map[string]*managementRequest
+	managementFingerprint string
+	managementError       string
+	ssh                   sshHub
+	Engine                *Engine
+	mux                   *http.ServeMux
+	egressWake            chan struct{}
+	devSession            string // scoped to the lifetime of this preview process
+	mu                    sync.Mutex
+	attempts              map[string][]time.Time
+	nextSweep             time.Time
+	staticHashes          map[string]string
+	loginBudget           []time.Time
+	nextSlowLogin         time.Time
+	nextOwnerRetry        time.Time
+	flows                 map[string]*factorFlow
 }
 
 func NewServer(e *Engine) *Server {
@@ -50,6 +56,10 @@ func NewServer(e *Engine) *Server {
 	m := http.NewServeMux()
 	s.mux = m
 	s.registerSSH(m)
+	m.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write(installer.CLI)
+	})
 	m.HandleFunc("POST /api/v1/device/start", s.deviceStart)
 	m.HandleFunc("POST /api/v1/device/poll", s.devicePoll)
 	m.HandleFunc("POST /api/v1/device/request", s.deviceInfo)
@@ -557,6 +567,13 @@ func (s *Server) accountSecurity(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) endOwnerSessions(w http.ResponseWriter, raw string) {
 	clear(s.flows)
+	for _, req := range s.management {
+		if req.Status == "pending" {
+			close(req.done)
+		}
+	}
+	clear(s.management)
+	s.disconnectManagement("")
 	// Only the freshly verified browser owns a retry slot after the reset.
 	s.nextOwnerRetry = time.Time{}
 	s.setCookie(w, s.sessionCookieName()+"_retry", raw, int(retryCookieTTL/time.Second))
@@ -580,7 +597,18 @@ func (s *Server) host(w http.ResponseWriter, r *http.Request) {
 	var dns any
 	s.Engine.Store.Get("settings", "dns_status", &dns)
 	definition := s.Engine.definition
-	respond(w, 200, map[string]any{"ssh_mode": s.Engine.Config.mode(), "provider": s.Engine.Config.providerName(), "credential_egress": builtinEgress(s.Engine.Config.providerName()), "provider_label": definition.Label, "provider_docs": definition.DocsURL, "resize_mode": definition.Resize, "version": Version, "build_id": BuildID, "dns": dns, "domain": s.Engine.Config.Domain, "public_ip": s.Engine.Config.PublicIP, "demo": s.Engine.Config.Demo, "local_development": s.Engine.Config.localFirecracker(), "capacity": c, "error": health, "dashboard_url": s.Engine.Config.Dashboard()})
+	respond(w, 200, map[string]any{
+		"management_ssh":         s.Engine.Config.ManagementSSH,
+		"management_fingerprint": s.managementFingerprint,
+		"management_error":       s.managementError,
+		"ssh_mode":               s.Engine.Config.mode(), "provider": s.Engine.Config.providerName(),
+		"credential_egress": builtinEgress(s.Engine.Config.providerName()),
+		"provider_label":    definition.Label, "provider_docs": definition.DocsURL,
+		"resize_mode": definition.Resize, "version": Version, "build_id": BuildID,
+		"dns": dns, "domain": s.Engine.Config.Domain, "public_ip": s.Engine.Config.PublicIP,
+		"demo": s.Engine.Config.Demo, "local_development": s.Engine.Config.localFirecracker(),
+		"capacity": c, "error": health, "dashboard_url": s.Engine.Config.Dashboard(),
+	})
 }
 func (s *Server) vms(w http.ResponseWriter, r *http.Request) {
 	v, err := s.Engine.VMs()
@@ -700,7 +728,7 @@ func (s *Server) tokens(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []Credential{}
 	for _, c := range creds {
-		if c.Kind == "token" {
+		if c.Kind == "token" || c.Kind == managementKind {
 			c.Hash = ""
 			out = append(out, c)
 		}
@@ -733,13 +761,16 @@ func (s *Server) deleteToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var c Credential
-	if s.Engine.Store.Get("credential", r.PathValue("id"), &c) != nil || c.Kind != "token" {
+	if s.Engine.Store.Get("credential", r.PathValue("id"), &c) != nil || (c.Kind != "token" && c.Kind != managementKind) {
 		fail(w, 404, errors.New("token not found"))
 		return
 	}
 	if err := s.Engine.Store.Delete("credential", c.ID); err != nil {
 		fail(w, 500, err)
 		return
+	}
+	if c.Kind == managementKind {
+		s.disconnectManagement(c.ID)
 	}
 	respond(w, 200, map[string]bool{"ok": true})
 }
@@ -879,6 +910,12 @@ func (s *Server) bootstrap(keyID string) (string, string, error) {
 	return setup, token, err
 }
 func Serve(ctx context.Context, c Config) error {
+	if err := validateManagement(c.ManagementSSH); err != nil {
+		return err
+	}
+	if c.ManagementSSH != "" && (c.Demo || c.DevLogin || c.DevUI != "") && !strings.HasPrefix(c.ManagementSSH, "127.") {
+		return errors.New("development SSH management must use loopback")
+	}
 	if c.DevLogin && c.DevUI == "" {
 		return errors.New("--dev-login requires --dev-ui on the local development server")
 	}
@@ -942,6 +979,21 @@ func Serve(ctx context.Context, c Config) error {
 	workers.Add(1)
 	go func() { defer workers.Done(); engine.run(ctx) }()
 	defer func() { cancelServe(); workers.Wait() }()
+	if c.ManagementSSH != "" {
+		signer, err := managementSigner(c.DataDir)
+		if err != nil {
+			return err
+		}
+		l, err := net.Listen("tcp4", c.ManagementSSH)
+		if err != nil {
+			log.Printf("management SSH unavailable: %v", err)
+			s.managementError = "SSH management unavailable. Check the configured address and port, then restart the controller."
+		} else {
+			s.managementFingerprint = ssh.FingerprintSHA256(signer.PublicKey())
+			log.Printf("SSH management at %s (host key %s)", l.Addr(), s.managementFingerprint)
+			workers.Go(func() { s.serveManagement(ctx, l, signer) })
+		}
+	}
 	if c.tunnels() {
 		l, err := listenSSH(controlSocket)
 		if err != nil {

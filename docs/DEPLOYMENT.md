@@ -118,7 +118,7 @@ No per-VM DNS, certificate, bridge, NAT, or public-IP allocation is necessary. O
 
 One configures its own nftables isolation and adds rules when UFW is active. Provider firewalls and unrelated custom firewall chains must permit this traffic; One reports HTTPS readiness failures rather than claiming success. Bare-metal ordering, OS installation, domain registration, and nameserver delegation are prerequisites.
 
-The workstation profile is saved under the OS user-config directory at `one/profile.json`, mode 0600. `ONE_PROFILE` selects another profile; `ONE_ENDPOINT` and `ONE_TOKEN` override saved endpoint/token values. The server stores the Cloudflare token separately in `/etc/one/cloudflare.token`, mode 0600, and reconciles its DNS records every five minutes.
+The workstation profile is saved under the OS user-config directory at `one/profile.json`, mode 0600. `ONE_PROFILE` selects another profile; Set `ONE_ENDPOINT` and `ONE_TOKEN` together to override the saved credentials for subsequent commands. Login uses the browser unless you explicitly pass `--token-env NAME`. The server stores the Cloudflare token separately in `/etc/one/cloudflare.token`, mode 0600, and reconciles its DNS records every five minutes.
 
 Use the saved profile for subsequent machines.
 
@@ -135,7 +135,7 @@ one login --endpoint https://one.vm.example.com
 
 The CLI opens the dashboard’s device approval page. Enter the code from the terminal where you started login. Review the source IP and request age, and compare the SSH fingerprint with your terminal before approving. The device name is chosen by the requester. Approval grants control of the fleet. Approving a key also grants SSH with sudo on your machines. When upgrading, install the matching CLI before enrolling another workstation. No API token needs to be created or pasted. If needed, One generates a dedicated local key; the private key stays on your computer. Use `--no-browser` to print the approval link on a headless workstation, `--key PATH.pub` to choose a key, or `--skip-ssh-key` to defer SSH access. Requests expire after ten minutes and can be exchanged only once.
 
-For API-only automation, use `one login --endpoint https://one.vm.example.com --token-env ONE_TOKEN --skip-ssh-key`. An automation token alone cannot open an SSH tunnel. To approve a new device, unset `ONE_TOKEN` and run `one login` with the dashboard endpoint. Enter the new terminal code on the dashboard to review that request.
+For API-only automation, use `one login --endpoint https://one.vm.example.com --token-env ONE_TOKEN --skip-ssh-key`. An automation token alone cannot open an SSH tunnel. To approve a new device, run `one login` with the dashboard endpoint. Enter the new terminal code on the dashboard to review that request.
 
 Approved account keys apply to all existing and future machines. Add or revoke them in Settings; running machines synchronize automatically, stopped machines update on next start through One. Access status and sync failures appear in Settings. Revocation closes affected tunnels. Direct sessions may stay open while guest allowlists update. Machine creation in the dashboard only asks for name and resources. Connect with `one ssh NAME`.
 
@@ -169,7 +169,7 @@ Back up the outbound credential encryption key separately from the fleet databas
 
 For security updates that change the firewall, Caddy or service definitions, build matching workstation and host bundles with `make release` and repeat the original `one up --host` installation with the same domain, host and VM name. Review the displayed workstation key before approving it. Reinstallation updates the controller, host firewall, systemd unit and Caddy configuration. The installer restarts Caddy. For subsequent manual Caddyfile changes, validate the file with `sudo caddy validate --config /etc/caddy/Caddyfile`, then use `sudo systemctl restart caddy`. The admin HTTP endpoint is disabled.
 
-In **Settings → Account security**, enter your current password to change it or choose **Sign out everywhere**. Either action revokes all browser and private-app sessions, API tokens, and pending device approvals. You can then sign in again and reapprove the CLI. SSH keys remain authorized until removed in Settings. Removing a key closes its active tunnels and schedules guest allowlist updates. Existing direct connections can remain open.
+In **Settings → Account security**, enter your current password to change it or choose **Sign out everywhere**. Either action revokes all browser and private-app sessions, API tokens, and pending device approvals. You can then sign in again and reapprove the CLI. Management SSH sessions close and their keys require approval again. Guest SSH keys remain authorized until removed in Settings. Removing a key closes its active tunnels and schedules guest allowlist updates. Existing direct connections can remain open.
 
 Earlier versions did not record which device created independent tokens or enrolled additional keys. If a device was lost or revoked on an earlier release, review the SSH key list and remove unfamiliar entries, then use **Sign out everywhere** and reissue trusted automation tokens.
 
@@ -196,7 +196,7 @@ sudo /opt/one/current/one reset-owner --config /etc/one/config.json
 ```
 
 1. Open the full private URL in a trusted browser within 15 minutes. Anyone with this URL can take over the account. Running the command again invalidates the previous link. Issuing the link leaves the current account active.
-2. Choose a new password and verify a new authenticator or passkey. This replaces all previous factors and codes, signs out browsers and private apps, and revokes CLI and API tokens and pending device approvals.
+2. Choose a new password and verify a new authenticator or passkey. This replaces all previous factors and codes, signs out browsers and private apps, and revokes CLI tokens, API tokens, SSH management access and pending device approvals.
 3. Save the new codes and sign in again. Reapprove your CLI with `one login` and replace any automation tokens. Review authorized SSH keys separately. The reset preserves SSH keys and running machines.
 
 Back up the fleet database and the fleet encryption key together for disaster recovery. The encrypted authenticator seed requires that key.

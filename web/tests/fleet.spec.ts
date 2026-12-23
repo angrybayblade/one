@@ -1098,3 +1098,69 @@ test("hostname SSH stays compact and owners can disconnect a session", async ({ 
   await page.getByRole("button", {name: "Disconnect"}).click();
   await expect(page.getByText(/0 active/)).toBeVisible();
 });
+
+test("SSH management requires separate approval and can be revoked", async ({ page }) => {
+  const fingerprint = "SHA256:" + "a".repeat(43);
+  let approved = false;
+  let connected = false;
+  let unavailable = false;
+  const expires = new Date(Date.now() + 120000).toISOString();
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.slice("/api/v1".length);
+    if (path === "/device/request")
+      expect(route.request().postDataJSON()).toEqual({user_code: "ABCD-1234-ABCD"});
+    if (path === "/device/approve") {
+      expect(route.request().postDataJSON()).toEqual({user_code: "ABCD-1234-ABCD", management: true, approve: true});
+      approved = true;
+      connected = true;
+    }
+    if (path === "/ssh/sessions/session_1" && route.request().method() === "DELETE") connected = false;
+    if (path === "/tokens/mgmt_1" && route.request().method() === "DELETE") approved = false;
+    const fixtures: Record<string, unknown> = {
+      "/session": { authenticated: true },
+      "/host": { provider_label: "Apple VZ", domain: "one.personal", management_ssh: "10.8.0.3:2222", management_fingerprint: unavailable ? "" : fingerprint,
+        management_error: unavailable ? "SSH management unavailable." : "" },
+      "/ssh/sessions": {mode: "direct", last: {}, events: [], sessions: connected ? [
+        {id: "session_1", management: true, machine: "management", credential: "mgmt_1", started: new Date().toISOString()}
+      ] : []},
+      "/device/request": { name: "SSH management", status: "pending", management: true,
+        fingerprint, created: new Date().toISOString(), expires },
+      "/device/approve": {status: "approved"},
+      "/vms": [], "/keys": [], "/operations": [], "/credentials": [],
+      "/tokens": approved ? [{id: "mgmt_1", kind: "management-ssh", name: fingerprint, expires}] : [],
+    };
+    await route.fulfill({ json: fixtures[path] ?? {} });
+  });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({width, height: 900});
+    await page.goto("/device/");
+    await page.getByLabel("Code from your terminal").fill("abcd1234abcd");
+    await page.getByRole("button", { name: "Review request" }).click();
+    await expect(page.getByText(/permanently delete machines/)).toBeVisible();
+    await expect(page.getByText(fingerprint)).toBeVisible();
+    await page.getByRole("button", {name: "Approve computer"}).click();
+    await expect(page.getByRole("status")).toContainText("manage machines");
+    await page.goto("/settings/");
+    await expect(page.getByLabel("SSH management", {exact:true}).getByText("1", {exact:true})).toBeVisible();
+    await page.goto("/network/");
+    await expect(page.getByText("SSH management", {exact:true})).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByRole("button", {name:"Disconnect",exact:true}).click();
+    await expect(page.getByText("SSH management", {exact:true})).toHaveCount(0);
+    await page.goto("/settings/");
+    const revoke = page.getByRole("button", {name: "Revoke management key " + fingerprint});
+    await expect(revoke).toBeVisible();
+    await page.getByRole("button", {name: "Add device"}).click();
+    await expect(page.getByText("ssh -p 2222 10.8.0.3")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.keyboard.press("Escape");
+    await revoke.click();
+    await page.getByRole("button", {name: "Revoke management key", exact: true}).click();
+    await expect(revoke).toHaveCount(0);
+  }
+  unavailable = true;
+  await page.reload();
+  await page.getByRole("button", {name:"Add device"}).click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText("SSH management unavailable");
+  await expect(page.getByRole("button", {name:"Copy management SSH command"})).toHaveCount(0);
+});

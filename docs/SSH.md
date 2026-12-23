@@ -2,6 +2,37 @@
 
 A new Incus, Firecracker or QEMU installation defaults to `tunnel`. The workstation reaches the dashboard over HTTPS and WSS on 443. The controller connects to the guest's private IPv4 address on port 22. Keep the host's own administration port reachable separately.
 
+## Manage machines with OpenSSH
+
+The optional management listener gives you a restricted One prompt. It never opens a shell on the physical host. Guest SSH keys, management approvals and CLI credentials are separate. A management key can create, start, stop, resize and **permanently delete** any VM.
+
+### Enable the listener
+
+The listener is disabled by default. Set `"management_ssh": "10.8.0.3:2222"` in the installation JSON and use the normal installation flow, or add that field to the installed controller config and restart the controller. Use a private IPv4 address or loopback and port 22 or 1024–65535. Reserve an unused address and port, restrict access to trusted clients with the host firewall, and preserve the host administrator's SSH listener. If the address is unavailable, the controller stays online and displays a warning in Network and Add device. Correct the bind address or port and restart the controller. Incremental updates retain the installed config.
+
+For a local preview, run `ONE_DEV_MANAGEMENT_PORT=17022 make dev` and connect with `ssh -p 17022 127.0.0.1`. This works with both demo and local Firecracker. Development listeners are restricted to loopback.
+
+### Connect and approve
+
+1. Open **Settings → SSH access → Add device** on the trusted dashboard. Compare the management host fingerprint with the first OpenSSH prompt. The server keeps this key in `management-ssh.seed` in its data directory.
+2. Run `ssh -p 2222 one.personal`. A dedicated listener on port 22 allows `ssh one.personal`. OpenSSH tries your approved keys first. If none match, One offers enrollment for the first key that proved ownership. Leave keyboard-interactive authentication enabled for enrollment. One never asks for a password. Use `-o IdentitiesOnly=yes -i ~/.ssh/id_ed25519` to choose a key when multiple keys are available. If you have no key, generate one with `ssh-keygen -t ed25519` and choose an unused path.
+3. Leave the terminal open and enter the two-minute code at the printed dashboard URL. Confirm the fingerprint against the key you used, for example with `ssh-keygen -lf ~/.ssh/id_ed25519.pub`. Retries with the same key and source address share the pending code and its original expiry. Close all waiting terminals to cancel or reconnect after expiry for a new code.
+4. Type `help`. Use Tab to complete a unique command or VM name and the arrow keys for history. Type `exit` to disconnect.
+
+```text
+one> ls
+one> up playground
+one> info playground
+one> stop playground
+one> resize playground --cpu 2 --memory 2GiB
+one> start playground
+one> status
+```
+
+Once approved, run a command directly with `ssh -p 2222 one.personal ls`. Commands return a nonzero exit status on failure. Interactive deletion asks for the machine name. A one-shot deletion requires `delete NAME --yes`. Check Activity before retrying an interrupted operation.
+
+Approvals last one year. Sessions last up to one hour. Disconnect individual sessions under **Network → SSH gateway**. Revoke the management key under **Settings → SSH access** to close its sessions. Changing the password or signing out everywhere also revokes management approvals. Removing a guest key leaves management approvals intact. The listener rejects port forwarding, agent forwarding and file-transfer subsystems. Use the separate guest connection below for SSH, SCP or SFTP.
+
 ## Connect a workstation
 
 Use a patched OpenSSH client (minimum 9.6) on macOS or Linux. Install the One CLI in a stable location. Use a local private key or load a passphrase-protected key into your SSH agent. For agent use, keep its public key on disk and pass its path with `--key`.

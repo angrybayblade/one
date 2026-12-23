@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -78,6 +79,7 @@ type sshTicket struct {
 	Revoked []string `json:"revoked"`
 }
 type sshSession struct {
+	Management bool      `json:"management,omitempty"`
 	ID         string    `json:"id"`
 	Machine    string    `json:"machine"`
 	Device     string    `json:"device"`
@@ -96,7 +98,8 @@ type sshHub struct {
 	dial                func(context.Context, string, string) (net.Conn, error)
 	mu                  sync.Mutex
 	challenges, tickets map[string]sshGrant
-	active              map[string]*sshSession
+	active, managers    map[string]*sshSession
+	auditSweep          atomic.Int64
 	// Untrusted addresses never compete for space with approved keys.
 	failedSources   sshRateWindow
 	devices         sshRateWindow
@@ -108,6 +111,7 @@ func (s *Server) registerSSH(m *http.ServeMux) {
 	s.ssh.challenges = make(map[string]sshGrant)
 	s.ssh.tickets = make(map[string]sshGrant)
 	s.ssh.active = make(map[string]*sshSession)
+	s.ssh.managers = make(map[string]*sshSession)
 	m.HandleFunc("POST /api/v1/ssh/challenge", s.authorizeSSH)
 	m.HandleFunc("POST /api/v1/ssh/tickets", s.authorizeSSH)
 	m.HandleFunc("GET /api/v1/ssh/authority", s.authorizeSSH)
@@ -183,13 +187,31 @@ func (s *Server) auditSSH(event, machine, device string) {
 	}
 	now := time.Now().UTC()
 	store := s.Engine.Store
-	store.Put("ssh-event", id("event"), sshEvent{machine, device, event, now})
+	if err := store.Put("ssh-event", id("event"), sshEvent{machine, device, event, now}); err != nil {
+		log.Printf("record SSH event: %v", err)
+		return
+	}
+	// The partial index orders events by rowid. Keep the strict cap without
+	// parsing every retained JSON payload on each connect and disconnect.
+	if _, err := store.db.Exec(`DELETE FROM records WHERE kind='ssh-event' AND rowid <=
+		(SELECT rowid FROM records INDEXED BY ssh_event_order WHERE kind='ssh-event' ORDER BY rowid DESC LIMIT 1 OFFSET 2000)`); err != nil {
+		log.Printf("trim SSH events: %v", err)
+	}
 	s.cleanAudit()
 }
+
 func (s *Server) cleanAudit() {
-	cutoff := time.Now().UTC().AddDate(0, 0, -s.Engine.Config.limits().Retention)
-	s.Engine.Store.db.Exec(`DELETE FROM records WHERE kind='ssh-event' AND
- (julianday(json_extract(data,'$.time')) < julianday(?) OR rowid < (SELECT rowid FROM records WHERE kind='ssh-event' ORDER BY rowid DESC LIMIT 1 OFFSET 1999))`, cutoff.Format(time.RFC3339))
+	now := time.Now().UTC()
+	next := s.ssh.auditSweep.Load()
+	if now.Unix() < next || !s.ssh.auditSweep.CompareAndSwap(next, now.Add(time.Minute).Unix()) {
+		return
+	}
+	cutoff := now.AddDate(0, 0, -s.Engine.Config.limits().Retention)
+	if _, err := s.Engine.Store.db.Exec(`DELETE FROM records WHERE kind='ssh-event' AND
+		julianday(json_extract(data,'$.time')) < julianday(?)`, cutoff.Format(time.RFC3339)); err != nil {
+		s.ssh.auditSweep.Store(0)
+		log.Printf("expire SSH events: %v", err)
+	}
 }
 func (s *Server) sshSessions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOwner(w, r) {
@@ -199,6 +221,9 @@ func (s *Server) sshSessions(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	if r.Method == "DELETE" {
 		session := h.active[r.PathValue("id")]
+		if session == nil {
+			session = h.managers[r.PathValue("id")]
+		}
 		if session != nil {
 			session.cancel()
 		}
@@ -212,6 +237,9 @@ func (s *Server) sshSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions := []*sshSession{}
 	for _, session := range h.active {
+		sessions = append(sessions, session)
+	}
+	for _, session := range h.managers {
 		sessions = append(sessions, session)
 	}
 	h.mu.Unlock()
@@ -376,7 +404,7 @@ func (s *Server) reserve(g sshGrant, cancel context.CancelFunc) *sshSession {
 		return nil
 	}
 	name, _, _ := strings.Cut(g.Host, ".")
-	a := &sshSession{id("ssh"), name, g.keyID, g.Device, time.Now().UTC(), g, cancel}
+	a := &sshSession{ID: id("ssh"), Machine: name, Device: g.keyID, Credential: g.Device, Started: time.Now().UTC(), grant: g, cancel: cancel}
 	h.active[a.ID] = a
 	return a
 }

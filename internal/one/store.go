@@ -78,6 +78,7 @@ func OpenStore(dir string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, e = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS credential_hash ON records(json_extract(data,'$.hash')) WHERE kind='credential';
+ CREATE INDEX IF NOT EXISTS ssh_event_order ON records(kind) WHERE kind='ssh-event';
  CREATE INDEX IF NOT EXISTS active_operation ON records(kind) WHERE ` + activeFilter + `;`); e != nil {
 		db.Close()
 		return nil, e

@@ -31,7 +31,11 @@ jobs:
           go test -race ./...
           go vet ./...
           make release
-          ONE_TEST_RELEASE_DIR="$PWD/dist" go test ./internal/one -run '^TestReleaseArtifacts$' -count=1
+          ONE_TEST_RELEASE_DIR="$PWD/dist" go test ./internal/one -run '^Test(ReleaseArtifacts|CurlInstaller)$' -count=1
+          # Verify the signing key against the pin shipped by this dashboard.
+          pin=$(grep -Eo 'MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=' installer/cli.sh)
+          printf '%s\n' '-----BEGIN PUBLIC KEY-----' "$pin" '-----END PUBLIC KEY-----' > dist/installer.pub
+          openssl pkey -pubin -in dist/installer.pub -noout
           (cd dist && shasum -a 256 -c SHA256SUMS)
           npm run typecheck --prefix web
           (cd web && npx playwright install --with-deps chromium)
@@ -50,6 +54,7 @@ jobs:
             dist/one-*.tar.gz
             dist/one-cli-*
             dist/SHA256SUMS
+            dist/installer.pub
           if-no-files-found: error
 
   sign:
@@ -108,6 +113,7 @@ jobs:
           test "$(sha256sum one-release.json | cut -d ' ' -f1)" = "$DIGEST"
           printf %s "$SIGNATURE" | base64 -d > one-release.json.sig
           test "$(wc -c < one-release.json.sig)" -eq 64
+          openssl pkeyutl -verify -pubin -inkey installer.pub -rawin -in one-release.json -sigfile one-release.json.sig
           : > SHA256SUMS
           for platform in darwin-arm64 linux-amd64 linux-arm64; do
             test "$(sha256sum "one-$platform.tar.gz" | cut -d ' ' -f1)" = "$(jq -r --arg p "$platform" '.releases[$p].archive' one-release.json)"
