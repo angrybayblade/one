@@ -12,6 +12,8 @@ Use this for a private, single-owner fleet. The server account must have a macOS
 
 **Existing servers** — Choose a free address and port. The installer refuses to take over an occupied endpoint. A Firecracker or Incus fleet has its own disks, users and authorities. Deploying `vz` creates a separate fleet. For a side-by-side trial use a distinct domain and wildcard, such as `trial.one.personal` and `*.trial.one.personal`, and `--https-port 8443`. Use a separate CLI profile, for example `export ONE_PROFILE="$HOME/.config/one/trial.json"`. Keep hostname SSH setup disabled for overlapping wildcard domains.
 
+For the optional [native SSH prompt](SSH.md#enable-the-listener), use `"management_ssh": "auto"` when port 22 is free. If Remote Login already uses port 22, add `"management_ssh": "10.8.0.3:2222"` to the example below and connect with `ssh -p 2222 one.personal`. Restrict that port to trusted VPN clients.
+
 ## Install
 
 Choose `vz` as the provider in your [deployment configuration](DEPLOYMENT.md#deployment-configuration). Save the following as `fleet.json` with your own host, dashboard domain and address.

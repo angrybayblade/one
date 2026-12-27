@@ -47,6 +47,9 @@ else
     done
     if nc -z -G 1 "$address" "$port" || nc -z -G 1 127.0.0.1 17081; then die "One's HTTPS or controller port is already occupied"; fi
 fi
+if grep -q '"management_ssh"' config.json; then
+    ./one check-install --candidate config.json --existing "$root/current/config.json" --management-only
+fi
 release=$(mktemp -d "$root/releases/server.XXXXXXXX")
 cp -R one web "$release/"
 echo "$domain $address $port" > "$release/endpoint"

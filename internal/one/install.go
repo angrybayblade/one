@@ -30,18 +30,19 @@ import (
 // InstallOptions describes a deployment. Consent and local key selection
 // always come from the invoking workstation, never from a deployment file.
 type InstallOptions struct {
-	ManagementSSH string          `json:"management_ssh,omitempty"`
-	WarmPool      *WarmPoolConfig `json:"warm_pool,omitempty"`
-	Host          string          `json:"host"`
-	Domain        string          `json:"domain"`
-	Provider      string          `json:"provider"`
-	PublicIP      string          `json:"public_ip"`
-	HTTPSPort     int             `json:"https_port"`
-	DNSProvider   string          `json:"dns_provider"`
-	SSHMode       string          `json:"ssh_mode"`
-	Bundle        string          `json:"bundle"`
-	KeyPath       string          `json:"-"`
-	Yes, SkipKey  bool            `json:"-"`
+	ManagementSSH            string          `json:"management_ssh,omitempty"`
+	AllowPublicManagementSSH bool            `json:"allow_public_management_ssh,omitempty"`
+	WarmPool                 *WarmPoolConfig `json:"warm_pool,omitempty"`
+	Host                     string          `json:"host"`
+	Domain                   string          `json:"domain"`
+	Provider                 string          `json:"provider"`
+	PublicIP                 string          `json:"public_ip"`
+	HTTPSPort                int             `json:"https_port"`
+	DNSProvider              string          `json:"dns_provider"`
+	SSHMode                  string          `json:"ssh_mode"`
+	Bundle                   string          `json:"bundle"`
+	KeyPath                  string          `json:"-"`
+	Yes, SkipKey             bool            `json:"-"`
 }
 
 func (o *InstallOptions) loadDefaults(filename string) error {
@@ -60,6 +61,7 @@ func (o *InstallOptions) loadDefaults(filename string) error {
 		return errors.New("expected a single deployment config object")
 	}
 	o.ManagementSSH = cmp.Or(o.ManagementSSH, d.ManagementSSH)
+	o.AllowPublicManagementSSH = o.AllowPublicManagementSSH || d.AllowPublicManagementSSH
 	o.WarmPool = cmp.Or(o.WarmPool, d.WarmPool)
 	o.Host = cmp.Or(o.Host, d.Host)
 	o.Domain = cmp.Or(o.Domain, d.Domain)
@@ -108,10 +110,7 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	if !sshTarget.MatchString(o.Host) || !ValidDomain(o.Domain) {
 		return p, errors.New("invalid SSH destination or domain")
 	}
-	if err := validateManagement(o.ManagementSSH); err != nil {
-		return p, err
-	}
-	c := Config{ManagementSSH: o.ManagementSSH, WarmPool: o.WarmPool, SSHMode: o.SSHMode, Provider: o.Provider, DNSProvider: o.DNSProvider, Domain: o.Domain, Reserve: Resources{CPU: 1, Memory: 2048, Disk: 10}}
+	c := Config{WarmPool: o.WarmPool, SSHMode: o.SSHMode, Provider: o.Provider, DNSProvider: o.DNSProvider, Domain: o.Domain, Reserve: Resources{CPU: 1, Memory: 2048, Disk: 10}}
 	def, err := c.selectProvider()
 	if err != nil {
 		return p, err
@@ -138,6 +137,12 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	c.PublicIP, err = installAddress(ctx, o)
 	if err != nil {
 		return p, err
+	}
+	if err := c.configureManagement(o.ManagementSSH, o.AllowPublicManagementSSH); err != nil {
+		return p, err
+	}
+	if c.ManagementSSH != "" {
+		fmt.Fprintf(log, "Checking native management SSH on %s. Approved keys can manage the entire fleet.\n", c.ManagementSSH)
 	}
 	plan, err := prepare(ctx, o, &c, def, log)
 	if err != nil {
@@ -269,9 +274,10 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 	job, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	client := APIClient{Profile: p, Client: &http.Client{Timeout: 15 * time.Second}}
+	var status managementStatus
 	var last error
 	for {
-		last = client.Call(job, "GET", "/host", nil, nil)
+		last = client.Call(job, "GET", "/host", nil, &status)
 		if last == nil {
 			break
 		}
@@ -292,6 +298,9 @@ func Install(ctx context.Context, o InstallOptions, log io.Writer) (Profile, err
 				return p, fmt.Errorf("previous endpoint for %s is still reachable; inspect forwarding", v.Name)
 			}
 		}
+	}
+	if err := status.report(c, log); err != nil {
+		return p, err
 	}
 	return p, enrollSSH(p, sshPromptInput(log), log)
 }
@@ -495,13 +504,17 @@ func dnsSyncCLI(ctx context.Context, args []string) error {
 func checkInstallCLI(args []string) error {
 	// Older workstation installers only supplied the VM provider.
 	requireBoth := len(args) == 5 && args[4] == "--require-providers"
+	managementOnly := len(args) == 5 && args[4] == "--management-only"
 	requireProvider := requireBoth || (len(args) == 5 && args[4] == "--require-provider")
-	if (len(args) != 4 && !requireProvider) || args[0] != "--candidate" || args[2] != "--existing" {
+	if (len(args) != 4 && !requireProvider && !managementOnly) || args[0] != "--candidate" || args[2] != "--existing" {
 		return errors.New("check-install requires --candidate and --existing")
 	}
 	candidate, err := loadConfig(args[1])
 	if err != nil {
 		return err
+	}
+	if managementOnly {
+		return checkManagementListener(candidate, args[3])
 	}
 	if requireProvider && candidate.Provider == "" {
 		return errors.New("candidate configuration is missing the VM provider")

@@ -29,6 +29,9 @@ if [ -d providers ]; then
     chmod 0755 providers/*/driver
 fi
 ./one check-install --candidate config.json --existing /etc/one/config.json --require-providers || fail 'Host preflight failed. Check the error above and use matching CLI and server bundles from make release.'
+if grep -q '"management_ssh"' config.json; then
+    ./one check-install --candidate config.json --existing /etc/one/config.json --management-only
+fi
 mkdir -p /etc/one
 chmod 700 /etc/one
 export DEBIAN_FRONTEND=noninteractive

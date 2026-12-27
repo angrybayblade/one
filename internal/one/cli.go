@@ -223,6 +223,7 @@ one up NAME [--config FILE] [--host user@IP --domain example.com --dns NAME --pr
             [--public-ip IP --https-port 443 --bundle DIR]
             [--cpu 1 --memory 1GiB --disk 10GiB --key ~/.ssh/id_ed25519.pub]
             [--yes | --skip-ssh-key] [--ssh-mode tunnel|direct|migration]
+            [--management-ssh auto|IP[:PORT]|off] [--allow-public-management-ssh]
 one serve [--provider NAME | --demo] [--listen 127.0.0.1:7080 --data .one --assets web/out]
           [--dev-ui http://127.0.0.1:3001 [--dev-login]] [--management-ssh IP:PORT]
 one login one.example.com [--key PATH] [--no-browser]
@@ -496,7 +497,9 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 	memory := f.String("memory", "1GiB", "memory")
 	disk := f.String("disk", "10GiB", "disk")
 	keyPath := f.String("key", "", "SSH public key path")
-	sshMode := f.String("ssh-mode", "", "SSH transport for host installation")
+	sshMode := f.String("ssh-mode", "", "guest SSH transport for host installation")
+	management := f.String("management-ssh", "", "native management SSH: auto (host IP, port 22), IP[:PORT], or off")
+	allowPublic := f.Bool("allow-public-management-ssh", false, "allow management SSH on a public IPv4 address")
 	providerName := f.String("provider", "", "VM provider for host installation")
 	host := f.String("host", "", "existing SSH destination")
 	domain := f.String("domain", "", "DNS suffix")
@@ -525,7 +528,7 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 		if strings.HasPrefix(a, "-") {
 			flags = append(flags, a)
 			k := strings.TrimLeft(strings.SplitN(a, "=", 2)[0], "-")
-			if !strings.Contains(a, "=") && k != "json" && k != "yes" && k != "wait" && k != "skip-ssh-key" && k != "print" {
+			if !strings.Contains(a, "=") && k != "json" && k != "yes" && k != "wait" && k != "skip-ssh-key" && k != "allow-public-management-ssh" && k != "print" {
 				if i+1 >= len(rest) {
 					return fmt.Errorf("missing value for %s", a)
 				}
@@ -555,7 +558,16 @@ Profile: ONE_PROFILE (default: user config directory/one/profile.json).`)
 			return errors.New("deployment config requires a host or --host")
 		}
 	}
-	for _, key := range []string{"host", "ssh-mode", "provider", "dns", "https-port", "public-ip", "bundle", "domain"} {
+	if explicit["management-ssh"] {
+		if *management == "" {
+			return errors.New("--management-ssh needs auto, IP[:PORT] or off")
+		}
+		deployment.ManagementSSH = *management
+	}
+	if explicit["allow-public-management-ssh"] {
+		deployment.AllowPublicManagementSSH = *allowPublic
+	}
+	for _, key := range []string{"host", "management-ssh", "allow-public-management-ssh", "ssh-mode", "provider", "dns", "https-port", "public-ip", "bundle", "domain"} {
 		if explicit[key] && (cmd != "up" || deployment.Host == "") {
 			return fmt.Errorf("--%s requires one up with a deployment host", key)
 		}
@@ -964,7 +976,7 @@ func serveCLI(ctx context.Context, args []string, errOut io.Writer) error {
 	config := f.String("config", "", "configuration file")
 	providerName := f.String("provider", "", "VM provider")
 	demo := f.Bool("demo", false, "simulation")
-	management := f.String("management-ssh", "", "private SSH management listener IP:PORT")
+	management := f.String("management-ssh", "", "SSH management listener IP:PORT")
 	listen := f.String("listen", "127.0.0.1:7080", "loopback listener")
 	data := f.String("data", ".one", "state directory")
 	assets := f.String("assets", "web/out", "dashboard static export")

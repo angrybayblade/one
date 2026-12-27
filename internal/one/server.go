@@ -910,7 +910,7 @@ func (s *Server) bootstrap(keyID string) (string, string, error) {
 	return setup, token, err
 }
 func Serve(ctx context.Context, c Config) error {
-	if err := validateManagement(c.ManagementSSH); err != nil {
+	if err := c.validateManagement(); err != nil {
 		return err
 	}
 	if c.ManagementSSH != "" && (c.Demo || c.DevLogin || c.DevUI != "") && !strings.HasPrefix(c.ManagementSSH, "127.") {

@@ -26,12 +26,12 @@ import (
 
 func TestManagementAddress(t *testing.T) {
 	for _, addr := range []string{"", "127.0.0.1:2200", "10.8.0.3:22"} {
-		if err := validateManagement(addr); err != nil {
+		if err := (Config{ManagementSSH: addr}).validateManagement(); err != nil {
 			t.Error(err)
 		}
 	}
 	for _, addr := range []string{"0.0.0.0:22", "1.1.1.1:22", "10.8.0.3:443", "localhost:22", "10.0.0.1:0"} {
-		if validateManagement(addr) == nil {
+		if (Config{ManagementSSH: addr}).validateManagement() == nil {
 			t.Error(addr)
 		}
 	}
@@ -154,7 +154,9 @@ func TestManagementOpenSSH(t *testing.T) {
 	body["management"] = true
 	approve(200)
 	approve(410)
-	io.WriteString(in, "ls\r")
+	// Edit a draft using Command-Backspace and Option-Backspace through
+	// the real OpenSSH PTY. Only the resulting ls should be submitted.
+	io.WriteString(in, "bad draft\x1b[127;9uls wrong\x1b\x7f\r")
 	for i := 0; i < 6; i++ {
 		if strings.Contains(read(), "VCPU") {
 			break

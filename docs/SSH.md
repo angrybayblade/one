@@ -8,14 +8,31 @@ The optional management listener gives you a restricted One prompt. It never ope
 
 ### Enable the listener
 
-The listener is disabled by default. Set `"management_ssh": "10.8.0.3:2222"` in the installation JSON and use the normal installation flow, or add that field to the installed controller config and restart the controller. Use a private IPv4 address or loopback and port 22 or 1024–65535. Reserve an unused address and port, restrict access to trusted clients with the host firewall, and preserve the host administrator's SSH listener. If the address is unavailable, the controller stays online and displays a warning in Network and Add device. Correct the bind address or port and restart the controller. Incremental updates retain the installed config.
+Native management SSH is opt-in. For a dedicated deployment, use **port 22** on the dashboard IP so clients can run `ssh one.example.com` with stock OpenSSH. Keep a separate working path to the host administrator account. The installer never moves or stops the host SSH service.
+
+Set `management_ssh` in your deployment JSON, or override it with `one up NAME --config fleet.json --management-ssh auto`. The examples below assume the dashboard name resolves to `10.8.0.3`.
+
+| Deployment | `management_ssh` | Client command |
+| --- | --- | --- |
+| Dedicated host with port 22 free | `"auto"` | `ssh one.example.com` |
+| Shared host with guest tunnels | `"10.8.0.3:2222"` | `ssh -p 2222 one.example.com` |
+| Dedicated IP assigned to the host | `"10.8.0.4"` | `ssh 10.8.0.4` or use a DNS name for that IP |
+| Disabled | `"off"` or omit the field | Use the dashboard or CLI |
+
+`auto` selects the deployment IPv4 on port 22. An explicit IPv4 without a port also selects 22. For any other port use 1024–65535. Direct and migration guest SSH reserve 2201–2299, so use 2022 for a shared listener in those modes. Management SSH is independent of the guest `ssh_mode`.
+
+Use a private network when possible. To bind a public IPv4, also set `"allow_public_management_ssh": true` or pass `--allow-public-management-ssh`. This grants no keys. Each approved management key has **owner-level access to the entire fleet**. Restrict inbound traffic to trusted clients at the host firewall and cloud security group. One creates no management-specific firewall allowance. Never expose this endpoint as a shared shell for independent tenants.
+
+The installer checks the requested bind before changing services. If the address is occupied, it stops and suggests an alternative when available. Choose a free endpoint and retry. If the host SSH service listens on every address, a second IP alone may still conflict. After installation, check the printed SSH command and host key in **Settings → SSH access → Add device**.
+
+Incremental updates retain the installed configuration. Deployment shorthand is resolved during installation. For manual edits to the installed controller config, use a concrete `IP:PORT` and restart the controller. If the address becomes unavailable, the dashboard stays online and displays a warning in Network and Add device.
 
 For a local preview, run `ONE_DEV_MANAGEMENT_PORT=17022 make dev` and connect with `ssh -p 17022 127.0.0.1`. This works with both demo and local Firecracker. Development listeners are restricted to loopback.
 
 ### Connect and approve
 
 1. Open **Settings → SSH access → Add device** on the trusted dashboard. Compare the management host fingerprint with the first OpenSSH prompt. The server keeps this key in `management-ssh.seed` in its data directory.
-2. Run `ssh -p 2222 one.personal`. A dedicated listener on port 22 allows `ssh one.personal`. OpenSSH tries your approved keys first. If none match, One offers enrollment for the first key that proved ownership. Leave keyboard-interactive authentication enabled for enrollment. One never asks for a password. Use `-o IdentitiesOnly=yes -i ~/.ssh/id_ed25519` to choose a key when multiple keys are available. If you have no key, generate one with `ssh-keygen -t ed25519` and choose an unused path.
+2. Run the displayed command, for example `ssh one.personal` or `ssh -p 2222 one.personal` on a shared host. OpenSSH tries your approved keys first. If none match, One offers enrollment for the first key that proved ownership. Leave keyboard-interactive authentication enabled for enrollment. One never asks for a password. Use `-o IdentitiesOnly=yes -i ~/.ssh/id_ed25519` to choose a key when multiple keys are available. If you have no key, generate one with `ssh-keygen -t ed25519` and choose an unused path.
 3. Leave the terminal open and enter the two-minute code at the printed dashboard URL. Confirm the fingerprint against the key you used, for example with `ssh-keygen -lf ~/.ssh/id_ed25519.pub`. Retries with the same key and source address share the pending code and its original expiry. Close all waiting terminals to cancel or reconnect after expiry for a new code.
 4. Type `help`. Use Tab to complete a unique command or VM name and the arrow keys for history. Type `exit` to disconnect.
 
@@ -29,7 +46,9 @@ one> start playground
 one> status
 ```
 
-Once approved, run a command directly with `ssh -p 2222 one.personal ls`. Commands return a nonzero exit status on failure. Interactive deletion asks for the machine name. A one-shot deletion requires `delete NAME --yes`. Check Activity before retrying an interrupted operation.
+At the prompt, use **⌘ Backspace** or **Ctrl-U** to erase back to the start of the line. **Option-Backspace** or **Ctrl-W** erases the previous word. Use **Option-Left/Right** to move by word and **⌘ Left/Right** or **Ctrl-A/E** to jump to either end. If your terminal handles a shortcut locally, use its Ctrl equivalent.
+
+Once approved, run a command directly with `ssh one.personal ls` (include `-p 2222` before the hostname for the shared example). Commands return a nonzero exit status on failure. Interactive deletion asks for the machine name. A one-shot deletion requires `delete NAME --yes`. Check Activity before retrying an interrupted operation.
 
 Approvals last one year. Sessions last up to one hour. Disconnect individual sessions under **Network → SSH gateway**. Revoke the management key under **Settings → SSH access** to close its sessions. Changing the password or signing out everywhere also revokes management approvals. Removing a guest key leaves management approvals intact. The listener rejects port forwarding, agent forwarding and file-transfer subsystems. Use the separate guest connection below for SSH, SCP or SFTP.
 

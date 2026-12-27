@@ -74,10 +74,11 @@ type Capacity struct {
 	FreeDisk  int64           `json:"free_disk_gib"`
 }
 type Config struct {
-	ManagementSSH string          `json:"management_ssh,omitempty"`
-	WarmPool      *WarmPoolConfig `json:"warm_pool,omitempty"`
-	SSHMode       string          `json:"ssh_mode,omitempty"`
-	SSHLimits     SSHLimits       `json:"ssh_limits,omitzero"`
+	ManagementSSH            string          `json:"management_ssh,omitempty"`
+	AllowPublicManagementSSH bool            `json:"allow_public_management_ssh,omitempty"`
+	WarmPool                 *WarmPoolConfig `json:"warm_pool,omitempty"`
+	SSHMode                  string          `json:"ssh_mode,omitempty"`
+	SSHLimits                SSHLimits       `json:"ssh_limits,omitzero"`
 
 	Provider        string    `json:"provider,omitempty"`
 	DevUI           string    `json:"-"` // Explicit loopback-only development frontend; never persisted.

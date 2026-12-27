@@ -18,42 +18,53 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/term"
 )
 
 // Management is a separate, opt-in SSH endpoint. Neither guest keys nor
 // ordinary CLI credentials authorize a management session.
 const managementKind = "management-ssh"
 
-func validateManagement(addr string) error {
+func (c Config) validateManagement() error {
+	addr := c.ManagementSSH
 	if addr == "" {
 		return nil
 	}
 	a, err := netip.ParseAddrPort(addr)
-	if err != nil || !a.Addr().Is4() || !(a.Addr().IsPrivate() || a.Addr().IsLoopback()) || (a.Port() != 22 && a.Port() < 1024) {
-		return errors.New("management_ssh must be a private or loopback IPv4 address with port 22 or 1024–65535")
+	ip := a.Addr()
+	if err != nil || !ip.Is4() || (!ip.IsGlobalUnicast() && !ip.IsLoopback()) ||
+		ip.As4()[0] == 0 || ip.As4()[0] >= 240 || (a.Port() != 22 && a.Port() < 1024) {
+		return errors.New("management_ssh must be a specific unicast IPv4 address with port 22 or 1024–65535")
+	}
+	if !ip.IsPrivate() && !ip.IsLoopback() && !c.AllowPublicManagementSSH {
+		return errors.New("public management SSH requires --allow-public-management-ssh or allow_public_management_ssh in the deployment config")
 	}
 	return nil
 }
 
 func managementSigner(dir string) (ssh.Signer, error) {
+	signer, err := readManagementSigner(dir)
+	if !errors.Is(err, os.ErrNotExist) {
+		return signer, err
+	}
+	seed := make([]byte, ed25519.SeedSize)
+	if _, err = rand.Read(seed); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "management-ssh.seed"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	_, err = f.Write(seed)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	return readManagementSigner(dir)
+}
+
+func readManagementSigner(dir string) (ssh.Signer, error) {
 	path := filepath.Join(dir, "management-ssh.seed")
 	seed, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		seed = make([]byte, ed25519.SeedSize)
-		if _, err = rand.Read(seed); err != nil {
-			return nil, err
-		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return nil, err
-		}
-		_, err = f.Write(seed)
-		closeErr := f.Close()
-		if err != nil || closeErr != nil {
-			return nil, errors.Join(err, closeErr)
-		}
-	} else if err != nil {
+	if err != nil {
 		return nil, err
 	}
 	info, err := os.Lstat(path)
@@ -235,7 +246,7 @@ func (s *Server) managementConn(parent context.Context, raw net.Conn, cfg *ssh.S
 			s.auditSSH("connected", "management", grant.ID)
 			defer s.auditSSH("disconnected", "management", grant.ID)
 			if req.Type == "shell" {
-				err = s.managementPrompt(ctx, term.NewTerminal(ch, "one> "), grant)
+				err = s.managementPrompt(ctx, managementTerminal(ch), grant)
 			} else {
 				err = s.managementCommand(ctx, ch, grant, command.Line, nil)
 			}

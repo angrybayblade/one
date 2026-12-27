@@ -17,7 +17,9 @@ Use `one up NAME --config fleet.json` to install a host and create or resume a V
 }
 ```
 
-The file accepts `host`, `domain`, `provider`, `public_ip`, `dns_provider`, `https_port`, `ssh_mode` and `bundle`. The bundled VM providers also accept [`warm_pool`](#faster-vm-creation) in the deployment file. Equivalent flags override the file. Use `--dns` for `dns_provider`. Supply `public_ip` when your SSH alias differs from the address clients use. It can be a private IPv4 on an internal network. HTTPS defaults to port 443. The `vz` provider also accepts 1024–65535 and uses existing DNS records with the dashboard at the domain apex. Linux hosts use `one.<domain>`. Supply VM size, key selection and consent on the command line. Keep credentials out of this file.
+The file accepts `host`, `domain`, `provider`, `public_ip`, `dns_provider`, `https_port`, `ssh_mode`, `management_ssh`, `allow_public_management_ssh` and `bundle`. The bundled VM providers also accept [`warm_pool`](#faster-vm-creation) in the deployment file. Equivalent flags override the file. Use `--dns` for `dns_provider`. Supply `public_ip` when your SSH alias differs from the address clients use. It can be a private IPv4 on an internal network. HTTPS defaults to port 443. The `vz` provider also accepts 1024–65535 and uses existing DNS records with the dashboard at the domain apex. Linux hosts use `one.<domain>`. Supply VM size, key selection and consent on the command line. Keep credentials out of this file.
+
+For [native management SSH](SSH.md#enable-the-listener), add `"management_ssh": "auto"` to use port 22 on the dashboard IPv4. Public addresses also require `"allow_public_management_ssh": true`. Use an SSH alias for `host` if you administer the server on a separate port or address. The installer checks for conflicts and leaves the administrator's SSH configuration unchanged.
 
 ## Faster VM creation
 
